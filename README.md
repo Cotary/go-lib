@@ -20,10 +20,10 @@ go get github.com/Cotary/go-lib@latest
 | **HTTP 客户端** | `net/http` | 洋葱模型中间件链式调用，内置重试/认证/限流/日志 |
 | **分布式锁** | `dlock` | Redis 分布式锁，自动续期 |
 | **缓存** | `cache` | Redis 泛型缓存封装 |
-| **消息通知** | `provider/message` | Telegram / 飞书 / 邮件统一发送 |
-| **Excel 导出** | `provider/exporter` | 结构化数据导出 Excel |
+| **消息通知** | `provider/message` | Telegram / 飞书显式注入发送 + `slog` 告警适配器 |
+| **Excel 导出** | `export` | 结构化数据导出 CSV / Excel |
 | **节点池** | `provider/nodepool` | 多节点负载均衡 + 健康检查 + HTTP 传输层 |
-| **日志** | `log` | Zap 日志封装，结构化日志 + Context 追踪 |
+| **日志** | `log` | 标准库 `slog` 中间件链（Context 注入 / 脱敏 / 采样 / `>= Error` 告警） |
 | **配置** | `config` | Viper YAML 配置加载 + 结构体绑定 |
 
 ---
@@ -155,7 +155,7 @@ return nil, e.NewBusinessErr(ParamErr, err).SetData(err.Error())
 | 业务码 | `code` 字段 | `ErrorInfo.metadata.biz_code` |
 | 文案 | `msg` 字段 | `status.message` |
 
-**告警判定只有一处**（HTTP 和 gRPC 各一个收口点，但逻辑相同）：`Level <= e.WarnLevel` 才发告警。业务层只声明错误语义，不写日志也不发告警。
+**错误收口只有一处**（HTTP 和 gRPC 各一个收口点，逻辑一致）：`Level <= e.WarnLevel` 时输出 `slog.ErrorContext` 并附带第一现场堆栈，`InfoLevel` 仅记普通 Info 日志。业务层只声明错误语义，不写错误日志也不碰通知渠道；外层 K8s 通过 OTel 采集日志，单机可按需在 `slog` 挂载 `handler.NewAlert(message.NewAlerter(sender))`（仅 `>= slog.LevelError` 触发）。
 
 ---
 
@@ -290,10 +290,16 @@ defer lock.Unlock(ctx)
 ### 消息通知
 
 ```go
-import "github.com/Cotary/go-lib/provider/message"
+import (
+    "github.com/Cotary/go-lib/provider/message"
+    "github.com/Cotary/go-lib/provider/message/asyncSender"
+    "github.com/Cotary/go-lib/provider/message/larkMessage"
+)
 
-// 统一接口，支持 Telegram / 飞书
-message.Send(ctx, "服务异常告警: xxx")
+// 显式构造实例，按需用于业务通知或适配为 slog Alerter
+lark := larkMessage.NewLarkSender(robotPath, secret, nil)
+sender := asyncSender.NewAsyncSender(lark, 256)
+alerter := message.NewAlerter(sender)
 ```
 
 ---
@@ -320,11 +326,10 @@ go-lib/
 │   └── chain/              # 区块链工具（ETH / TRON / Solana / BTC）
 ├── cache/                  # Redis 泛型缓存
 ├── dlock/                  # Redis 分布式锁
-├── log/                    # Zap 日志封装
+├── log/                    # slog 中间件链（Context / Redact / Sample / Alert）
 ├── config/                 # Viper 配置加载
-├── notify/                 # 错误通知
-├── common/                 # 通用工具（类型转换、分页、加密、时间等）
-├── cmd/                    # HTTP 服务启动
+├── common/                 # 通用工具（appctx、协程安全与崩溃捕获、分页、加密等）
+├── cron/                   # 定时任务调度
 └── export/                 # 导出工具
 ```
 

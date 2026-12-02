@@ -9,7 +9,6 @@ import (
 	"github.com/Cotary/go-lib/common/defined"
 	"github.com/Cotary/go-lib/common/utils"
 	"github.com/Cotary/go-lib/log"
-	"github.com/Cotary/go-lib/notify"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
 	"github.com/tidwall/gjson"
@@ -36,10 +35,8 @@ func RequestLogMiddleware() Middleware {
 		lg := slog.Default()
 
 		if ctx.Error != nil {
-			lg.With(log.WithFields(logMap)...).ErrorContext(ctx.Ctx, "HTTP Request")
-			if cfg.sendErrorMsg {
-				notify.SendErrMessage(ctx.Ctx, errors.New("HTTP Request Error:"+utils.Json(logMap)))
-			}
+			// HTTP 客户端属中间层，失败记 Warn 留痕，是否报警由上层根边界根据 err 决定。
+			lg.With(log.WithFields(logMap)...).WarnContext(ctx.Ctx, "HTTP Request")
 		} else {
 			lg.With(log.WithFields(logMap)...).InfoContext(ctx.Ctx, "HTTP Request")
 		}

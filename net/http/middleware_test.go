@@ -334,7 +334,7 @@ func TestRequestBuilder(t *testing.T) {
 	}
 
 	builder := NewRequestBuilder(mockClient)
-	builder.NoKeepLog().NoSendErrorMsg()
+	builder.NoKeepLog()
 
 	var middlewareExecuted bool
 	builder.Use(func(ctx *Context) {

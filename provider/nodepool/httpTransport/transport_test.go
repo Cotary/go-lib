@@ -386,9 +386,6 @@ func TestDefaultOptions(t *testing.T) {
 	if !transport.opts.keepLog {
 		t.Error("默认 keepLog 应为 true")
 	}
-	if !transport.opts.sendErrorMsg {
-		t.Error("默认 sendErrorMsg 应为 true")
-	}
 }
 
 func TestWithTimeout(t *testing.T) {

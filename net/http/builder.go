@@ -14,8 +14,7 @@ import (
 
 // logConfig 日志配置，用于在中间件上下文中传递
 type logConfig struct {
-	keepLog      bool
-	sendErrorMsg bool
+	keepLog bool
 }
 
 // logConfigKey 日志配置在 Context 中的键
@@ -29,20 +28,18 @@ const logConfigKey = "__log_config__"
 //
 // 使用洋葱模型中间件处理请求和响应
 type RequestBuilder struct {
-	client       IClient
-	chain        *middlewareChain
-	keepLog      bool
-	sendErrorMsg bool
-	timeout      time.Duration
+	client  IClient
+	chain   *middlewareChain
+	keepLog bool
+	timeout time.Duration
 }
 
 // NewRequestBuilder 创建请求构建器
 func NewRequestBuilder(client IClient) *RequestBuilder {
 	return &RequestBuilder{
-		client:       client,
-		chain:        newMiddlewareChain(client),
-		keepLog:      true,
-		sendErrorMsg: true,
+		client:  client,
+		chain:   newMiddlewareChain(client),
+		keepLog: true,
 	}
 }
 
@@ -57,12 +54,6 @@ func NewRequestBuilder(client IClient) *RequestBuilder {
 //	)
 func (rb *RequestBuilder) Use(middlewares ...Middleware) *RequestBuilder {
 	rb.chain.use(middlewares...)
-	return rb
-}
-
-// NoSendErrorMsg 禁用错误消息发送
-func (rb *RequestBuilder) NoSendErrorMsg() *RequestBuilder {
-	rb.sendErrorMsg = false
 	return rb
 }
 
@@ -120,14 +111,12 @@ func (rb *RequestBuilder) Execute(
 
 	// 存储日志配置到上下文，供日志中间件使用
 	ctx.Set(logConfigKey, &logConfig{
-		keepLog:      rb.keepLog,
-		sendErrorMsg: rb.sendErrorMsg,
+		keepLog: rb.keepLog,
 	})
 
 	res := &Result{
-		Context:      ctx,
-		keepLog:      rb.keepLog,
-		sendErrorMsg: rb.sendErrorMsg,
+		Context: ctx,
+		keepLog: rb.keepLog,
 	}
 
 	// 参数校验

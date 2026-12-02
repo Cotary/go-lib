@@ -7,7 +7,7 @@ import (
 )
 
 // sampleHandler 对低于 below 级别的记录按 1/every 抽样；
-// 告警记录（带 AlertKey）永远不抽，避免把告警抽没。
+// Error 及以上级别记录永远不抽，避免把错误/告警抽没。
 type sampleHandler struct {
 	next  slog.Handler
 	every uint64
@@ -24,7 +24,7 @@ func (h *sampleHandler) Enabled(ctx context.Context, l slog.Level) bool {
 }
 
 func (h *sampleHandler) Handle(ctx context.Context, r slog.Record) error {
-	if h.every > 1 && r.Level < h.below && !recordHasKey(r, AlertKey) {
+	if h.every > 1 && r.Level < slog.LevelError && r.Level < h.below {
 		if h.n.Add(1)%h.every != 0 {
 			return nil
 		}

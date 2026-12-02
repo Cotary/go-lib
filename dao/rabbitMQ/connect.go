@@ -6,13 +6,14 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"github.com/Cotary/go-lib/common/appctx"
-	"github.com/Cotary/go-lib/common/coroutines"
-	"github.com/Cotary/go-lib/notify"
+	"log/slog"
 	"os"
 	"sync"
 	"time"
 
+	"github.com/Cotary/go-lib/common/appctx"
+	"github.com/Cotary/go-lib/common/coroutines"
+	"github.com/Cotary/go-lib/common/defined"
 	"github.com/rabbitmq/amqp091-go"
 )
 
@@ -86,7 +87,9 @@ func (c *Connect) watchDisconnect(ctx context.Context) {
 				return
 			}
 			if err != nil {
-				notify.SendErrMessage(ctx, err)
+				slog.Default().ErrorContext(ctx, "rabbitmq connection closed unexpectedly",
+					defined.LogKeyError, err.Error(),
+				)
 			}
 		}
 

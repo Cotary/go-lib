@@ -6,13 +6,9 @@ import (
 	"time"
 )
 
-// AlertKey 是"这条日志要告警"的标记字段名；内置 JSON/Text 输出时会剥离。
-const AlertKey = "_alert"
-
 // Alert 是投递给 Alerter 的一条告警。
 //
-// Title / Msg 保留给抑制器做去重键（notify.Suppressor 依赖 Fingerprint）；
-// Attrs 是日志里的结构化字段，已经过脱敏。
+// Attrs 是日志里的结构化字段（若置于 NewRedact 之后，敏感字段已完成脱敏）。
 type Alert struct {
 	Title string
 	Msg   string
@@ -24,17 +20,15 @@ type Alert struct {
 // Fingerprint 返回稳定的去重键：同一条消息在不同时间/不同请求里算同一类告警。
 func (a Alert) Fingerprint() string { return a.Title + "|" + a.Msg }
 
-// Alerter 是告警出口。返回 error 时由 alertHandler 记一条错误日志，不重试。
+// Alerter 是告警出口。返回 error 时由 alertHandler 通过 next 记一条错误日志，不重试。
 type Alerter interface {
 	Send(ctx context.Context, a Alert) error
 }
 
-// alertHandler 在记录带 AlertKey 标记时把告警转给 Alerter，
-// 并保证标记本身不会写进日志。
+// alertHandler 仅在 r.Level >= slog.LevelError 时把记录转给 Alerter。
 type alertHandler struct {
 	next    slog.Handler
 	alerter Alerter
-	flagged bool // With 阶段已经打上标记
 	attrs   []slog.Attr
 }
 
@@ -43,56 +37,40 @@ func (h *alertHandler) Enabled(ctx context.Context, l slog.Level) bool {
 }
 
 func (h *alertHandler) Handle(ctx context.Context, r slog.Record) error {
-	if !h.flagged && !recordHasKey(r, AlertKey) {
-		return h.next.Handle(ctx, r)
-	}
-
-	if h.alerter != nil {
+	if r.Level >= slog.LevelError && h.alerter != nil {
 		if err := h.alerter.Send(ctx, h.toAlert(r)); err != nil {
-			// 用 next 记错误，避免递归回 alertHandler。
+			// 用 next 记错误，绕过 alertHandler 避免递归触发告警。
 			slog.New(h.next).ErrorContext(ctx, "alert send failed", "err", err)
 		}
 	}
-
-	return h.next.Handle(ctx, withoutAttr(r, AlertKey))
+	return h.next.Handle(ctx, r)
 }
 
 func (h *alertHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	flagged := h.flagged
-	kept := make([]slog.Attr, 0, len(attrs))
-	for _, a := range attrs {
-		if a.Key == AlertKey {
-			if a.Value.Kind() == slog.KindBool && a.Value.Bool() {
-				flagged = true
-			}
-			continue
-		}
-		kept = append(kept, a)
-	}
-
-	merged := make([]slog.Attr, 0, len(h.attrs)+len(kept))
+	merged := make([]slog.Attr, 0, len(h.attrs)+len(attrs))
 	merged = append(merged, h.attrs...)
-	merged = append(merged, kept...)
+	merged = append(merged, attrs...)
 
 	return &alertHandler{
-		next:    h.next.WithAttrs(kept),
+		next:    h.next.WithAttrs(attrs),
 		alerter: h.alerter,
-		flagged: flagged,
 		attrs:   merged,
 	}
 }
 
 func (h *alertHandler) WithGroup(name string) slog.Handler {
-	return &alertHandler{next: h.next.WithGroup(name), alerter: h.alerter, flagged: h.flagged, attrs: h.attrs}
+	return &alertHandler{
+		next:    h.next.WithGroup(name),
+		alerter: h.alerter,
+		attrs:   h.attrs,
+	}
 }
 
 func (h *alertHandler) toAlert(r slog.Record) Alert {
 	attrs := make([]slog.Attr, 0, len(h.attrs)+r.NumAttrs())
 	attrs = append(attrs, h.attrs...)
 	r.Attrs(func(a slog.Attr) bool {
-		if a.Key != AlertKey {
-			attrs = append(attrs, a)
-		}
+		attrs = append(attrs, a)
 		return true
 	})
 	return Alert{
@@ -104,9 +82,9 @@ func (h *alertHandler) toAlert(r slog.Record) Alert {
 	}
 }
 
-// NewAlert 创建告警中间件：带 AlertKey 标记的记录转给 alerter。
+// NewAlert 创建告警中间件：严格仅当日志级别 >= slog.LevelError 时转发给 alerter。
 //
-// alerter 必传；为 nil 时返回 identity（不启用告警）。
+// 不挂载此中间件时不启用进程内告警；alerter 为 nil 时返回 identity。
 func NewAlert(alerter Alerter) Middleware {
 	return func(next slog.Handler) slog.Handler {
 		if alerter == nil {

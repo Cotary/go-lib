@@ -24,8 +24,8 @@ package coroutines
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -35,7 +35,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Cotary/go-lib/notify"
+	"github.com/Cotary/go-lib/common/defined"
 )
 
 // crashFileSuffix 是 dump 文件扩展名，扫描时严格匹配以避免误读其它日志。
@@ -159,8 +159,8 @@ func WithCrashTitle(title string) CrashOption {
 	}
 }
 
-// WithCrashUploader 替换默认 uploader（默认走 notify.SendErrMessage）。
-// 业务可借此把 dump 直推 Sentry / 钉钉 / 飞书等任意通道。
+// WithCrashUploader 替换默认 uploader（默认以 slog.ErrorContext 输出崩溃现场）。
+// 业务可借此把 dump 自定义上报到 Sentry 等外部通道。
 // 返回 error 表示本条上报失败，框架会保留原文件等待下次启动重试。
 func WithCrashUploader(fn func(context.Context, *CrashRecord) error) CrashOption {
 	return func(c *crashConfig) {
@@ -272,7 +272,7 @@ func ReportPendingCrashes(ctx context.Context) error {
 
 	uploader := cfg.uploader
 	if uploader == nil {
-		uploader = defaultUploader
+		uploader = defaultUploader(cfg.title)
 	}
 
 	var firstErr error
@@ -316,7 +316,6 @@ func defaultCrashConfig() *crashConfig {
 		maxFileBytes: 256 * 1024,
 		keepUploaded: 7 * 24 * time.Hour,
 		title:        "Process Crashed",
-		uploader:     defaultUploader,
 	}
 }
 
@@ -419,12 +418,22 @@ func extractReason(buf []byte) string {
 	return ""
 }
 
-// defaultUploader 默认实现：把 CrashRecord.Render() 包成 error
-// 走 notify.SendErrMessage，与 SafeFunc 的 panic 告警共用通道，
-// 便于运维侧统一接收 / 聚合。
-func defaultUploader(ctx context.Context, rec *CrashRecord) error {
-	notify.SendErrMessage(ctx, errors.New(rec.Render()))
-	return nil
+// defaultUploader 默认实现：通过 slog.Default().ErrorContext 输出崩溃现场，
+// 由外层统一日志管道（K8s OTel Sidecar 或单机 handler.NewAlert）处理。
+func defaultUploader(title string) func(context.Context, *CrashRecord) error {
+	if title == "" {
+		title = "Process Crashed"
+	}
+	return func(ctx context.Context, rec *CrashRecord) error {
+		slog.Default().ErrorContext(ctx, title,
+			"pid", rec.Pid,
+			"reason", rec.Reason,
+			"dump_file", rec.File,
+			"truncated", rec.Truncated,
+			defined.LogKeyStack, rec.Render(),
+		)
+		return nil
+	}
 }
 
 // cleanupUploaded 删除 dir 下 mtime 早于 (now - keep) 的 *.uploaded 文件。

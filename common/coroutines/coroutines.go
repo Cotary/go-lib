@@ -2,15 +2,15 @@ package coroutines
 
 import (
 	"context"
+	"log/slog"
 	"reflect"
 	"runtime/debug"
 	"sync"
 
 	"github.com/Cotary/go-lib/common/appctx"
 	"github.com/Cotary/go-lib/common/defined"
-	"github.com/Cotary/go-lib/notify"
+	e "github.com/Cotary/go-lib/err"
 	"github.com/google/uuid"
-	"github.com/pkg/errors"
 )
 
 func SafeGo(ctx context.Context, F func(ctx context.Context)) {
@@ -38,19 +38,15 @@ func SafeFunc(ctx context.Context, F func(ctx context.Context)) {
 		if r == nil {
 			return
 		}
-		var err error
-		if e, ok := r.(error); ok {
-			err = errors.WithStack(e)
-		} else {
-			err = errors.Errorf("panic: %v", r)
-		}
-		err = errors.WithMessage(err, "stack:\n"+string(debug.Stack()))
-		notify.SendErrMessage(ctx, err)
+		slog.Default().ErrorContext(ctx, "goroutine panic recovered",
+			defined.LogKeyPanic, r,
+			defined.LogKeyStack, string(debug.Stack()),
+		)
 	}()
 	F(ctx)
 }
 
-// Retry 自己维护重试sleep时间
+// Retry 自己维护重试sleep时间；中间失败不写告警日志，超限将带堆栈的错误返回给上层处理。
 func Retry(ctx context.Context, F func(ctx context.Context) error, count ...int) error {
 	maxRetries := -1
 	if len(count) > 0 {
@@ -68,10 +64,8 @@ func Retry(ctx context.Context, F func(ctx context.Context) error, count ...int)
 			if err != nil {
 				retries++
 				if maxRetries >= 0 && retries > maxRetries {
-					notify.SendErrMessage(ctx, errors.WithMessage(err, "Retry Error: Exceeded max retries"))
-					return err
+					return e.Err(err, "exceeded max retries")
 				}
-				notify.SendErrMessage(ctx, errors.WithMessage(err, "Retry Error"))
 			} else {
 				return nil
 			}

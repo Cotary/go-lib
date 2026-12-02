@@ -108,7 +108,6 @@ func main() {
 | `WithNodeHeaders(endpoint, h)` | 节点级 Header | 空 |
 | `WithMiddleware(m...)` | 添加中间件 | 无 |
 | `WithKeepLog(bool)` | 是否记录请求日志 | `true` |
-| `WithSendErrorMsg(bool)` | 出错时是否发送通知 | `true` |
 | `WithTimeout(d)` | 默认请求超时 | 0（使用客户端默认） |
 
 ### Classifier 选项
@@ -168,7 +167,6 @@ transport := httptransport.New(
 ```go
 transport := httptransport.New(
     httptransport.WithKeepLog(false),
-    httptransport.WithSendErrorMsg(false),
 )
 ```
 

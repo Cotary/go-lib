@@ -3,20 +3,22 @@ package requestPool
 import (
 	"context"
 	"fmt"
-	"github.com/Cotary/go-lib/common/appctx"
-	"github.com/Cotary/go-lib/common/coroutines"
-	"github.com/Cotary/go-lib/common/utils"
-	e "github.com/Cotary/go-lib/err"
-	http2 "github.com/Cotary/go-lib/net/http"
-	"github.com/Cotary/go-lib/notify"
-	"github.com/google/uuid"
-	"github.com/pkg/errors"
-	"github.com/tidwall/gjson"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Cotary/go-lib/common/appctx"
+	"github.com/Cotary/go-lib/common/coroutines"
+	"github.com/Cotary/go-lib/common/defined"
+	"github.com/Cotary/go-lib/common/utils"
+	e "github.com/Cotary/go-lib/err"
+	http2 "github.com/Cotary/go-lib/net/http"
+	"github.com/google/uuid"
+	"github.com/pkg/errors"
+	"github.com/tidwall/gjson"
 )
 
 type PointConfig struct {
@@ -263,7 +265,9 @@ func (p *Pool) CheckStatus(ctx context.Context) {
 			}
 
 			if noSuccess {
-				notify.SendErrMessage(ctx, errors.New("all url no success: "+pointInfoStr))
+				slog.Default().ErrorContext(ctx, "request pool all urls unavailable",
+					"points", pointInfoStr,
+				)
 			}
 			fmt.Println(pointInfoStr)
 			p.mu.Unlock()
@@ -420,8 +424,13 @@ func (r routines) handleErrorRequest(req Request, err error) {
 	}
 
 	if req.errorNum > 20 && req.errorNum%20 == 0 {
-		notify.SendErrMessage(coroutines.NewContext("Error Request", appctx.Default()),
-			errors.New(fmt.Sprintf("ErrorNumBigErr:%d,url:%s ,path:%s,body:%v,lastError:%v", req.errorNum, r.point.Url, req.Path, req.Body, req.Error)))
+		errCtx := coroutines.NewContext("Error Request", appctx.Default())
+		slog.Default().WarnContext(errCtx, "request pool high error count",
+			"error_num", req.errorNum,
+			"url", r.point.Url,
+			"path", req.Path,
+			defined.LogKeyError, req.Error.Error(),
+		)
 	}
 
 	point.mu.Lock()

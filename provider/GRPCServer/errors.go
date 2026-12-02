@@ -3,6 +3,7 @@ package grpcserver
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strconv"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -12,7 +13,6 @@ import (
 	"github.com/Cotary/go-lib/common/appctx"
 	"github.com/Cotary/go-lib/common/defined"
 	e "github.com/Cotary/go-lib/err"
-	"github.com/Cotary/go-lib/notify"
 )
 
 // ============================================================================
@@ -22,7 +22,7 @@ import (
 // GRPCErrHandler 是 gRPC 侧的错误收口点：
 //
 //  1. 归一化错误 → 业务错误
-//  2. 按级别决定是否告警
+//  2. 按级别输出 slog（Level <= WarnLevel 时输出 Error 及完整堆栈）
 //  3. 映射成 status（code + message + details）
 //
 // 业务层只声明错误语义，不碰这里。
@@ -32,9 +32,14 @@ func GRPCErrHandler(ctx context.Context, err error) *status.Status {
 		bizErr = e.NewBusinessErr(e.FailedErr, nil)
 	}
 
-	// ★ 告警判定只在这里，和 HTTP 侧同一套逻辑、同一套阈值。
+	// ★ 告警级别日志只在这里输出，和 HTTP 侧同一套逻辑、同一套阈值。
 	if bizErr.Level <= e.WarnLevel {
-		notify.SendErrMessage(ctx, err)
+		slog.Default().ErrorContext(ctx, "gRPC business error",
+			"code", bizErr.Code,
+			"class", bizErr.Class.String(),
+			"msg", bizErr.Msg,
+			defined.LogKeyStack, e.GetErrMessage(err, false),
+		)
 	}
 
 	code := codeOf(bizErr)

@@ -160,3 +160,64 @@ grpcx.WithDialOption(grpc.WithDefaultServiceConfig(`{"loadBalancingPolicy":"roun
 
 ⚠️ **升级提示**：`Dial` 不再有「未指定凭证时默认明文」的兜底。
 以前只传拦截器（不传凭证）的调用方，会在升级后收到 `no transport security set`，需要补一个 `WithInsecure()` 或 `WithTLS()`。
+
+## Proto 生成与工具版本对齐
+
+本库只提供传输层封装，业务服务的 `.proto` 契约与生成代码由各业务仓库维护。推荐统一用 `buf` 管理生成、规范与兼容性检查，避免团队成员因本地 `protoc` / 插件版本不一致产生无意义 diff。
+
+### 1. 推荐配置
+
+`buf.yaml`（目录与规则）：
+
+```yaml
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD
+breaking:
+  use:
+    - FILE
+```
+
+`buf.gen.yaml`（锁定生成器版本，与 `go-lib` 运行时版本对齐）：
+
+```yaml
+version: v2
+plugins:
+  # 有外网推荐用 remote 托管插件，零安装；内网离线环境改为 local: .bin/protoc-gen-*
+  - remote: buf.build/protocolbuffers/go:v1.36.11
+    out: gen
+    opt: paths=source_relative
+  - remote: buf.build/grpc/go:v1.5.1
+    out: gen
+    opt: paths=source_relative
+```
+
+### 2. 生成与 CI 校验
+
+```bash
+buf lint                                   # 命名与包版本规范检查
+buf breaking --against '.git#branch=main'  # 拦截改字段编号/类型等破坏性变更
+buf generate                               # 生成 *.pb.go（结构）与 *_grpc.pb.go（传输）
+git diff --exit-code gen/                  # CI 兜底：确保生成物与 .proto 同步
+```
+
+### 3. 接入生成的客户端桩代码
+
+`c.Conn()` 返回原生 `*grpc.ClientConn`，可直接传给 `protoc-gen-go-grpc` 生成的 `NewXxxClient`（同样享受 `Dial` 配置的凭证、超时与拦截器链）：
+
+```go
+c, err := grpcx.Dial(ctx, "order-service:9090", grpcx.WithInsecure())
+if err != nil {
+    return err
+}
+defer c.Close()
+
+client := orderv1.NewOrderServiceClient(c.Conn())
+resp, err := client.GetOrder(ctx, &orderv1.GetOrderRequest{Id: "1"})
+```
+
+> **版本对齐提示**：`protoc-gen-go` 需与 `go.mod` 中的 `google.golang.org/protobuf` 保持同一 minor 版本；生成后若 `go build` 报 `undefined: ...` 且符号在 `*.pb.go` 中，优先核对插件与运行时版本是否错层。
+

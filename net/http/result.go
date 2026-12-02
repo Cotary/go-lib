@@ -8,7 +8,6 @@ import (
 	"github.com/Cotary/go-lib/common/utils"
 	e "github.com/Cotary/go-lib/err"
 	"github.com/Cotary/go-lib/log"
-	"github.com/Cotary/go-lib/notify"
 	"github.com/pkg/errors"
 	"github.com/tidwall/gjson"
 )
@@ -22,8 +21,7 @@ import (
 // 包含完整的请求/响应信息，支持链式调用
 type Result struct {
 	*Context
-	keepLog      bool
-	sendErrorMsg bool
+	keepLog bool
 }
 
 // Log 手动记录请求日志
@@ -39,10 +37,7 @@ func (r *Result) Log(logEntry *slog.Logger) *Result {
 	logMap := r.BuildLogMap()
 	if r.Error != nil {
 		if logEntry != nil {
-			logEntry.With(log.WithFields(logMap)...).ErrorContext(ctx, "HTTP Request")
-		}
-		if r.sendErrorMsg {
-			notify.SendErrMessage(ctx, errors.New("HTTP Request Error:"+utils.Json(logMap)))
+			logEntry.With(log.WithFields(logMap)...).WarnContext(ctx, "HTTP Request")
 		}
 	} else {
 		if logEntry != nil {

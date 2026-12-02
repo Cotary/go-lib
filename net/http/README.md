@@ -264,7 +264,6 @@ builder.SetTimeout(30 * time.Second)
 
 ```go
 builder.NoKeepLog()        // 禁用自动日志记录
-builder.NoSendErrorMsg()   // 禁用错误消息发送
 
 // 手动记录日志（在 NoKeepLog 模式下）
 result := builder.NoKeepLog().Execute(ctx, "GET", url, nil, nil, nil)

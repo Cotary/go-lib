@@ -5,15 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/Cotary/go-lib/common/appctx"
 	"github.com/Cotary/go-lib/common/defined"
-	utils2 "github.com/Cotary/go-lib/common/utils"
-	"github.com/Cotary/go-lib/provider/message"
 	"gorm.io/gorm/logger"
 	"gorm.io/gorm/utils"
 )
@@ -30,7 +28,7 @@ var logLineEnding = func() string {
 // GormLogger 是 GORM 的自定义日志记录器。
 //
 //   - 直接持有 io.Writer，自带 Printf，不再需要 GormLogWriter 适配层；
-//   - 慢 SQL 通过 message.Default() 推送告警；
+//   - 慢 SQL 通过 slog.ErrorContext 输出到统一日志管道；
 //   - 从 context 提取 TransactionID / RequestID / RequestURI 注入日志。
 //
 // 格式化模板在构造时预生成，避免每条日志重复拼接。
@@ -163,30 +161,15 @@ func (l GormLogger) Trace(ctx context.Context, begin time.Time, fc func() (strin
 		slowLog := fmt.Sprintf("SLOW SQL >= %v", l.SlowThreshold)
 		msg := fmt.Sprintf(l.traceWarnStr, currTime, fileLine, reqInfo, slowLog, elapsedMs, rows, sql)
 		l.Printf("%s", msg)
-		sendMessage(ctx, msg)
+		slog.Default().ErrorContext(ctx, "gorm slow sql",
+			"threshold", l.SlowThreshold,
+			"elapsed_ms", elapsedMs,
+			"rows", rows,
+			"file", fileLine,
+			"sql", sql,
+		)
 
 	case l.LogLevel == logger.Info:
 		l.Printf(l.traceInfoStr, currTime, fileLine, reqInfo, elapsedMs, rows, sql)
 	}
-}
-
-// sendMessage 将慢 SQL 告警通过进程默认出口推送（message.Default 永远非 nil）。
-// 消息中包含 gormDB 运行环境和请求上下文等排查信息。
-func sendMessage(ctx context.Context, msg string) {
-	id := appctx.OrDefault(ctx)
-	env := id.Env
-	serverName := id.Service
-	requestID, _ := ctx.Value(defined.RequestID).(string)
-	requestUri, _ := ctx.Value(defined.RequestURI).(string)
-	requestJson, _ := ctx.Value(defined.RequestBodyJson).(string)
-
-	zMap := utils2.NewOrderedMap[string, string]().
-		Set("ServerName:", serverName).
-		Set("Env:", env).
-		Set("RequestID:", requestID).
-		Set("RequestUri:", requestUri).
-		Set("RequestJson:", requestJson).
-		Set("SqlInfo:", msg)
-
-	_ = message.Default().Send(ctx, "Slow Query", zMap)
 }

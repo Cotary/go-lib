@@ -21,10 +21,9 @@ func InitCrashReporter(opts ...coroutines.CrashOption) error {
 	return coroutines.InitCrashReporter(opts...)
 }
 
-// ReportPendingCrashes 扫描历史 crash dump 文件并通过 notify 通道补报。
+// ReportPendingCrashes 扫描历史 crash dump 文件并通过默认 uploader（slog.ErrorContext）补报。
 //
-// 调用时机：必须在 InitGlobalSender 完成后调用，否则默认 uploader
-// 取不到 sender，告警会丢。一次性调用即可，不需要常驻协程。
+// 调用时机：建议在 slog.SetDefault 完成后调用一次，不需要常驻协程。
 func ReportPendingCrashes(ctx context.Context) error {
 	return coroutines.ReportPendingCrashes(ctx)
 }
@@ -35,7 +34,7 @@ func ReportPendingCrashes(ctx context.Context) error {
 //  1. 立即调用 InitCrashReporter，注册 SetCrashOutput；
 //     默认目录是 ./logs/crash/<serverName>，能避免同主机多服务相互干扰。
 //     若 appctx 还没初始化拿不到 serverName，则退回 ./logs/crash。
-//  2. 返回一个 flush 闭包，业务在 InitGlobalSender 之后调用即可补报。
+//  2. 返回一个 flush 闭包，业务在 slog.SetDefault(logger) 之后调用即可补报。
 //
 // 行为约定：
 //   - 任何错误都被静默吞掉，不影响业务启动（容器无写权限场景需留意）；
@@ -44,14 +43,10 @@ func ReportPendingCrashes(ctx context.Context) error {
 //
 // 推荐模板（每个项目 main 直接复制）：
 //
-//	lib.Init("my-svc", "prod")
-//	lib.InitLog(logger)
+//	appctx.SetDefault(appctx.Identity{Service: "my-svc", Env: "prod"})
+//	slog.SetDefault(logger)
 //
 //	flush := lib.BootstrapCrashCapture()
-//	// 业务可继续追加自定义选项，例如：
-//	// flush := lib.BootstrapCrashCapture(coroutines.WithCrashDir("/data/crash"))
-//
-//	lib.InitGlobalSender(sender)
 //	flush(coroutines.NewContext("crash-report", appctx.Default()))
 //
 // 如需更精细控制（自定义 uploader、限定 dump 大小等），把 With* 选项

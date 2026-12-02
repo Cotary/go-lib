@@ -165,7 +165,7 @@ func getDriver(driver string, dsn []string) gorm.Dialector {
 //
 // 默认开启 SkipDefaultTransaction 和 PrepareStmt 以获得更好的性能。
 // 日志 writer 由 log.NewWriter 按 LogDir / LogSaveDay 创建（stdout + 文件轮转），
-// 慢 SQL 告警通过 message.Default() 发送。
+// 慢 SQL 通过 slog.ErrorContext 输出。
 func NewGorm(config *GormConfig) (*GormDrive, error) {
 	handleConfig(config)
 

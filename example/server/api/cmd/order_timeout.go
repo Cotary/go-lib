@@ -11,41 +11,41 @@ import (
 
 	"myproject/model"
 
-	"go-lib/cmd"
+	"go-lib/cron"
 	"go-lib/dao/gormDB"
+	e "go-lib/err"
 )
 
-// ===== 定时任务启动 =====
-
 // StartScheduler 创建并启动定时任务调度器
-func StartScheduler() {
-	scheduler, err := cmd.NewScheduler()
+func StartScheduler() *cron.Scheduler {
+	scheduler, err := cron.NewScheduler()
 	if err != nil {
 		panic(err)
 	}
 	// 注册任务（同名 id 幂等，不会重复注册）
-	_ = scheduler.AddJob("order-timeout-check", &OrderTimeoutJob{})
+	if err := scheduler.AddJob("order-timeout-check", &OrderTimeoutJob{}); err != nil {
+		panic(err)
+	}
 	scheduler.Start()
+	return scheduler
 }
 
-// ===== 定时任务实现 =====
-
 // OrderTimeoutJob 订单超时检查任务。
-// 实现 cmd.Handler 接口：Spec + MaxExecuteTime + Do
+// 实现 cron.Handler 接口：Spec + MaxExecuteTime + Do
 type OrderTimeoutJob struct{}
 
-// Spec 返回 cron 表达式，支持 6 位秒级格式。
-// "0 */5 * * * *" 表示每 5 分钟执行一次。
 func (j *OrderTimeoutJob) Spec() string {
 	return "0 */5 * * * *"
 }
 
-// MaxExecuteTime 任务最大预期执行时间，超过后触发告警（不取消任务）
+// MaxExecuteTime 任务最大预期执行时间，超过后调度器根边界自动输出 Error 日志
 func (j *OrderTimeoutJob) MaxExecuteTime() time.Duration {
 	return 2 * time.Minute
 }
 
-// Do 任务执行逻辑，ctx 携带 RequestID 等链路信息
+// Do 任务执行逻辑：
+//   - 整批失败直接 return e.Err(err)，由 cron 根边界统一输出 Error 日志 + 堆栈
+//   - 单条子项更新失败不中断批次，使用 slog.WarnContext 留痕（不触发 >= Error 告警）
 func (j *OrderTimeoutJob) Do(ctx context.Context) error {
 	expireTime := time.Now().Add(-30 * time.Minute).Unix()
 
@@ -54,16 +54,19 @@ func (j *OrderTimeoutJob) Do(ctx context.Context) error {
 		gormDB.WhereRaw("created_at < ?", expireTime),
 	)
 	if err != nil {
-		return err
+		return e.Err(err, "list expired orders")
 	}
 
 	for _, order := range orders {
 		o := &model.Order{Status: model.OrderStatusFailed}
 		if updateErr := o.Update(ctx, []string{"status"}, gormDB.ID(order.ID)); updateErr != nil {
-			slog.Default().With("order_id", order.ID).ErrorContext(ctx, "update timeout order failed", "err", updateErr)
+			slog.WarnContext(ctx, "update timeout order failed",
+				"order_id", order.ID,
+				"err", updateErr.Error(),
+			)
 		}
 	}
 
-	slog.Default().InfoContext(ctx, "order timeout check completed")
+	slog.InfoContext(ctx, "order timeout check completed", "count", len(orders))
 	return nil
 }

@@ -23,23 +23,24 @@
 //
 // 内置特性：
 //   - SingletonMode：同一任务上一次未完成时，本次调度自动跳过，不会并发执行
-//   - 超时告警：任务执行耗时超过 MaxExecuteTime 时自动发送告警
-//   - Panic Recovery：任务内 panic 会被捕获并通过 SendErrMessage 告警，不影响调度器
-//   - 错误上报：任务返回 error 时自动通过 AfterJobRunsWithError 事件上报
+//   - 超时告警：任务执行耗时超过 MaxExecuteTime 时以 slog.ErrorContext 记录
+//   - Panic Recovery：任务内 panic 由 SafeFunc 捕获并以 slog.ErrorContext 记录，不影响调度器
+//   - 错误收口：任务返回 error 时在根边界以 slog.ErrorContext 记录完整堆栈
 package cron
 
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/go-co-op/gocron/v2"
-	"github.com/google/uuid"
 
 	"github.com/Cotary/go-lib/common/appctx"
 	"github.com/Cotary/go-lib/common/coroutines"
-	"github.com/Cotary/go-lib/notify"
+	"github.com/Cotary/go-lib/common/defined"
+	e "github.com/Cotary/go-lib/err"
 )
 
 // Handler 定义一个定时任务需要实现的接口。
@@ -115,12 +116,6 @@ func (s *Scheduler) addJobLocked(id string, h Handler) error {
 		gocron.NewTask(wrapTask(id, h)),
 		gocron.WithName(id),
 		gocron.WithSingletonMode(gocron.LimitModeReschedule),
-		gocron.WithEventListeners(
-			gocron.AfterJobRunsWithError(func(jobID uuid.UUID, jobName string, jobErr error) {
-				ctx := coroutines.NewContext("CRON:"+jobName, appctx.Default())
-				notify.SendErrMessage(ctx, jobErr)
-			}),
-		),
 	)
 	if err != nil {
 		return fmt.Errorf("AddJob %q failed: %w", id, err)
@@ -169,13 +164,19 @@ func wrapTask(id string, h Handler) func() {
 			elapsed := time.Since(start)
 
 			if err != nil {
-				notify.SendErrMessage(ctx, err)
+				slog.Default().ErrorContext(ctx, "cron job failed",
+					"job", id,
+					"elapsed", elapsed,
+					defined.LogKeyError, err.Error(),
+					defined.LogKeyStack, e.GetErrMessage(e.Err(err), false),
+				)
 			}
-			if elapsed > h.MaxExecuteTime() {
-				notify.SendErrMessage(ctx, fmt.Errorf(
-					"job %s exceeded max execute time: elapsed %s, max %s",
-					id, elapsed, h.MaxExecuteTime(),
-				))
+			if maxExec := h.MaxExecuteTime(); maxExec > 0 && elapsed > maxExec {
+				slog.Default().ErrorContext(ctx, "cron job exceeded max execute time",
+					"job", id,
+					"elapsed", elapsed,
+					"max_execute_time", maxExec,
+				)
 			}
 		})
 	}

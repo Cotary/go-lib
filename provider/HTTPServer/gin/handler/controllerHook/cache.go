@@ -3,11 +3,12 @@ package controllerHook
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/Cotary/go-lib/cache"
+	"github.com/Cotary/go-lib/common/defined"
 	e "github.com/Cotary/go-lib/err"
-	"github.com/Cotary/go-lib/notify"
 	"github.com/gin-gonic/gin"
 )
 
@@ -41,7 +42,10 @@ func CacheHook[R any](ch cache.Cache[R], opts ...CacheOption) Hook {
 
 		reqJson, err := json.Marshal(req)
 		if err != nil {
-			notify.SendErrMessage(ctx, e.Err(err, "request cache marshal error"))
+			slog.Default().WarnContext(ctx, "request cache marshal failed",
+				defined.LogKeyError, err.Error(),
+				defined.LogKeyStack, e.GetErrMessage(e.Err(err), false),
+			)
 			return next()
 		}
 		key := c.Request.URL.Path + ":" + string(reqJson)
@@ -54,7 +58,10 @@ func CacheHook[R any](ch cache.Cache[R], opts ...CacheOption) Hook {
 			return resp, nil
 		}
 		if !errors.Is(err, cache.ErrNotFound) {
-			notify.SendErrMessage(ctx, e.Err(err, "request cache get error"))
+			slog.Default().WarnContext(ctx, "request cache get failed",
+				defined.LogKeyError, err.Error(),
+				defined.LogKeyStack, e.GetErrMessage(e.Err(err), false),
+			)
 		}
 
 		result, err := next()
@@ -67,7 +74,10 @@ func CacheHook[R any](ch cache.Cache[R], opts ...CacheOption) Hook {
 			setOpts = append(setOpts, cache.WithTTL(o.TTL))
 		}
 		if setErr := ch.Set(ctx, key, result.(R), setOpts...); setErr != nil {
-			notify.SendErrMessage(ctx, e.Err(setErr, "request set cache error"))
+			slog.Default().WarnContext(ctx, "request cache set failed",
+				defined.LogKeyError, setErr.Error(),
+				defined.LogKeyStack, e.GetErrMessage(e.Err(setErr), false),
+			)
 		}
 		return result, nil
 	}

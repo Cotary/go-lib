@@ -2,15 +2,15 @@ package rabbitMQ
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"runtime/debug"
 	"time"
 
-	"errors"
-
+	"github.com/Cotary/go-lib/common/defined"
 	"github.com/Cotary/go-lib/common/utils"
 	e "github.com/Cotary/go-lib/err"
-	"github.com/Cotary/go-lib/notify"
 	"github.com/google/uuid"
 	"github.com/rabbitmq/amqp091-go"
 )
@@ -296,7 +296,12 @@ func (c *Queue) SendMessagesEvery(ctx context.Context, messages []amqp091.Publis
 		}
 
 		if err != nil {
-			notify.SendErrMessage(ctx, err)
+			slog.Default().ErrorContext(ctx, "rabbitmq publish failed",
+				"queue", c.QueueName,
+				"attempt", attempt,
+				defined.LogKeyError, err.Error(),
+				defined.LogKeyStack, e.GetErrMessage(e.Err(err), false),
+			)
 		}
 		select {
 		case <-time.After(backoff(attempt)):
@@ -325,7 +330,12 @@ func (c *Queue) ConsumeMessagesEvery(ctx context.Context, consumer ConsumeHandle
 		if errors.Is(err, channelClosedErr) {
 			attempt = 0
 		} else {
-			notify.SendErrMessage(ctx, err)
+			slog.Default().ErrorContext(ctx, "rabbitmq consume loop error",
+				"queue", c.QueueName,
+				"attempt", attempt,
+				defined.LogKeyError, err.Error(),
+				defined.LogKeyStack, e.GetErrMessage(e.Err(err), false),
+			)
 		}
 		select {
 		case <-time.After(backoff(attempt)):
@@ -377,19 +387,31 @@ func (c *Queue) ConsumeMessages(ctx context.Context, consumer ConsumeHandler) er
 				return channelClosedErr
 			}
 			d := c.NewDelivery(amqpMsg)
+			panicked := false
 			localErr := func() (err error) {
 				defer func() {
 					if r := recover(); r != nil {
-						stack := debug.Stack()
-						err = fmt.Errorf("handler panic: %v\n%s", r, stack)
-						notify.SendErrMessage(ctx, err)
+						panicked = true
+						stack := string(debug.Stack())
+						err = fmt.Errorf("handler panic: %v", r)
+						slog.Default().ErrorContext(ctx, "rabbitmq consumer panic recovered",
+							"queue", c.QueueName,
+							defined.LogKeyPanic, r,
+							defined.LogKeyStack, stack,
+						)
 					}
 				}()
 				return consumer(ctx, d)
 			}()
 
 			if localErr != nil {
-				notify.SendErrMessage(ctx, e.Err(localErr, "mq consume error"))
+				if !panicked {
+					slog.Default().ErrorContext(ctx, "rabbitmq consume error",
+						"queue", c.QueueName,
+						defined.LogKeyError, localErr.Error(),
+						defined.LogKeyStack, e.GetErrMessage(e.Err(localErr, "mq consume error"), false),
+					)
+				}
 				d.RetryLater(d.MaxDelay)
 			} else {
 				d.Ack()

@@ -46,21 +46,33 @@ require go-lib v0.0.0
 
 ### 初始化模板
 
-每个服务的 `init()` 遵循相同流程，参见 [server/api/main.go](server/api/main.go)：
+每个服务的 `main()` 遵循相同流程，参见 [server/api/main.go](server/api/main.go)：
 
 ```go
-lib.Init(config.Config.ServerName, config.Config.ENV)       // 1. 服务名 + 环境
+appctx.SetDefault(appctx.Identity{
+    Service: config.Config.ServerName,
+    Env:     config.Config.ENV,
+})                                                           // 1. 服务名 + 环境
+flush := lib.BootstrapCrashCapture()                         // 2. 崩溃捕获（最早注册）
 
 w := log2.NewWriter(log2.RotateConfig{Path: "./logs", FileName: "app"})
-logger, err := log2.New(log2.JSON(w, log2.ParseLevel(config.Config.Logging.Level)))
+defer w.Close()
+
+baseHandler := log2.JSON(w, log2.ParseLevel(config.Config.Logging.Level))()
+logger, err := log2.New(func() slog.Handler {
+    return handler.Chain(
+        baseHandler,
+        handler.NewContext(handler.ContextField{Key: defined.RequestID, Name: "request_id"}),
+        handler.NewRedact("password", "token", "secret"),
+        // 单机模式可选挂载：handler.NewAlert(message.NewAlerter(asyncSender))
+        // 仅当级别 >= slog.LevelError 时触发；K8s 下无需挂载
+    )
+})
 if err != nil {
     panic(err)
 }
-lib.InitLog(logger)                                          // 2. 全局日志
-
-flush := lib.BootstrapCrashCapture()                         // 3. 崩溃捕获
-// lib.InitGlobalSender(sender)                              // 4. 告警 Sender（按需）
-flush(coroutines.NewContext("crash-report", appctx.Default()))                  // 5. 补报历史 crash
+slog.SetDefault(logger)                                      // 3. 全局日志
+flush(coroutines.NewContext("crash-report", appctx.Default())) // 4. 补报历史 crash
 ```
 
 ---
@@ -262,8 +274,8 @@ const (
 )
 
 var (
-    OrderNotFound    = e.NewCodeErr(OrderNotFoundCode, "Order not found", e.InfoLevel)
-    OrderAlreadyPaid = e.NewCodeErr(OrderAlreadyPaidCode, "Order already paid", e.InfoLevel)
+    OrderNotFound    = e.NewCodeErr(OrderNotFoundCode, e.ClassNotFound, "Order not found", e.InfoLevel)
+    OrderAlreadyPaid = e.NewCodeErr(OrderAlreadyPaidCode, e.ClassFailedPrecondition, "Order already paid", e.InfoLevel)
 )
 ```
 
@@ -271,23 +283,23 @@ var (
 
 ```go
 // 返回业务错误给客户端
-return nil, e.NewHttpErr(defined.OrderNotFound, nil)
+return nil, e.NewBusinessErr(defined.OrderNotFound, nil)
 
 // 携带底层错误（记日志，不暴露给客户端）
-return nil, e.NewHttpErr(defined.payGatewayErr, err)
+return nil, e.NewBusinessErr(defined.payGatewayErr, err)
 
 // 包装底层错误向上传播（保留堆栈）
 return nil, e.Err(err)
 
 // 使用 go-lib 内置错误
-return nil, e.NewHttpErr(e.ParamErr, errors.New("amount is required"))
+return nil, e.NewBusinessErr(e.ParamErr, errors.New("amount is required"))
 ```
 
 **重要规范：**
 
 - error 文案**必须英文**（便于 ELK/Sentry 聚合和 grep）
-- **禁止 `_` 丢弃 error**，必须处理或向上传播
-- 非致命错误可用 `notify.SendErrMessage` 报警后 `continue`
+- **禁止 `_` 丢弃 error**，中间层只用 `e.Err(err)` 往上冒泡，不写错误日志、不发告警
+- 非致命旁路错误（不中断主流程）用 `slog.WarnContext(ctx, ...)` 留痕后继续；只有根边界真故障才打 `slog.ErrorContext`
 
 ---
 
@@ -297,13 +309,13 @@ return nil, e.NewHttpErr(e.ParamErr, errors.New("amount is required"))
 
 ### Gin 中间件链
 
-标准中间件链按以下顺序挂载：
+标准中间件链按以下顺序挂载（`RequestIDMiddleware` 放最外层，确保 panic 日志也携带 `request_id`）：
 
 ```go
 r := gin.New()
-r.Use(gin.CustomRecovery(handler.RecoveryHandler()))  // panic 恢复 + 告警
-r.Use(handler.CorsMiddleware())                        // CORS 跨域
 r.Use(handler.RequestIDMiddleware())                   // 注入 RequestID 到 context
+r.Use(gin.CustomRecovery(handler.RecoveryHandler()))   // panic 恢复（输出 Error 日志 + 堆栈）
+r.Use(handler.CorsMiddleware())                        // CORS 跨域
 r.Use(handler.RequestLogMiddleware())                  // 请求/响应日志
 ```
 
@@ -458,7 +470,7 @@ func OrderDetail(c *gin.Context, req apiDto.OrderDetailRequest) (*model.Order, e
     order, err := model.NewOrder().Get(ctx, gormDB.ID(req.ID))
     if err != nil {
         if gormDB.DbErr(err) == nil {
-            return nil, e.NewHttpErr(defined.OrderNotFound, nil)  // 业务错误
+            return nil, e.NewBusinessErr(defined.OrderNotFound, nil)  // 业务错误
         }
         return nil, e.Err(err)  // 数据库错误
     }
@@ -473,7 +485,7 @@ func CreateOrder(c *gin.Context, req apiDto.CreateOrderRequest) (*apiDto.CreateO
     order := &model.Order{Amount: req.Amount, ...}
     if err := order.Insert(ctx); err != nil { return nil, e.Err(err) }
     payURL, err := provider.Createpay(ctx, ...)
-    if err != nil { return nil, e.NewHttpErr(defined.payGatewayErr, err) }
+    if err != nil { return nil, e.NewBusinessErr(defined.payGatewayErr, err) }
     return &apiDto.CreateOrderResponse{payURL: payURL}, nil
 }
 ```
@@ -553,20 +565,20 @@ dao.Redis.Get(ctx, dao.Redis.Key("order:lock:" + orderID))
 
 > 参见 [server/api/cmd/order_timeout.go](server/api/cmd/order_timeout.go)
 
-### 实现 cmd.Handler 接口
+### 实现 cron.Handler 接口
 
 ```go
 type OrderTimeoutJob struct{}
 
-func (j *OrderTimeoutJob) Spec() string              { return "0 */5 * * * *" }     // 6 位 cron
-func (j *OrderTimeoutJob) MaxExecuteTime() time.Duration { return 2 * time.Minute } // 超时告警
+func (j *OrderTimeoutJob) Spec() string                  { return "0 */5 * * * *" }     // 6 位 cron
+func (j *OrderTimeoutJob) MaxExecuteTime() time.Duration { return 2 * time.Minute }     // 超时记录 Error
 func (j *OrderTimeoutJob) Do(ctx context.Context) error  { /* 业务逻辑 */ }
 ```
 
 ### 注册并启动
 
 ```go
-scheduler, _ := cmd.NewScheduler()
+scheduler, _ := cron.NewScheduler()
 scheduler.AddJob("order-timeout-check", &OrderTimeoutJob{})
 scheduler.Start()
 ```
@@ -574,9 +586,9 @@ scheduler.Start()
 **内置特性：**
 
 - SingletonMode：同一任务不会并发执行
-- 超时告警：超过 `MaxExecuteTime` 自动告警
-- Panic Recovery：任务 panic 不影响调度器
-- 错误上报：返回 error 自动通过 `notify.SendErrMessage` 告警
+- 超时监控：超过 `MaxExecuteTime` 自动输出 `slog.ErrorContext`
+- Panic Recovery：任务 panic 由 `SafeFunc` 捕获并输出 `slog.ErrorContext`，不影响调度器
+- 错误收口：返回 error 自动在调度器根边界输出 `slog.ErrorContext` 及第一现场堆栈
 
 ---
 

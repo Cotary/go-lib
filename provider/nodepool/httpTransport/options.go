@@ -8,22 +8,20 @@ import (
 
 // Options 配置 HTTP Transport 的行为。
 type Options struct {
-	client       nethttp.IClient
-	headers      map[string]string
-	nodeHeaders  map[string]map[string]string
-	middlewares  []nethttp.Middleware
-	keepLog      bool
-	sendErrorMsg bool
-	timeout      time.Duration
+	client      nethttp.IClient
+	headers     map[string]string
+	nodeHeaders map[string]map[string]string
+	middlewares []nethttp.Middleware
+	keepLog     bool
+	timeout     time.Duration
 }
 
 func defaultOptions() Options {
 	return Options{
-		client:       nethttp.DefaultFastHTTPClient,
-		headers:      make(map[string]string),
-		nodeHeaders:  make(map[string]map[string]string),
-		keepLog:      true,
-		sendErrorMsg: true,
+		client:      nethttp.DefaultFastHTTPClient,
+		headers:     make(map[string]string),
+		nodeHeaders: make(map[string]map[string]string),
+		keepLog:     true,
 	}
 }
 
@@ -83,14 +81,6 @@ func WithMiddleware(middlewares ...nethttp.Middleware) Option {
 func WithKeepLog(keep bool) Option {
 	return func(o *Options) {
 		o.keepLog = keep
-	}
-}
-
-// WithSendErrorMsg 控制请求出错时是否发送错误通知。
-// 默认为 true，设置为 false 可关闭错误消息推送。
-func WithSendErrorMsg(send bool) Option {
-	return func(o *Options) {
-		o.sendErrorMsg = send
 	}
 }
 

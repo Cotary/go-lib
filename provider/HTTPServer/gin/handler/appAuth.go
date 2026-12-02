@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/Cotary/go-lib/cache"
 	"github.com/Cotary/go-lib/common/defined"
 	"github.com/Cotary/go-lib/common/utils"
 	e "github.com/Cotary/go-lib/err"
-	"github.com/Cotary/go-lib/notify"
 	"github.com/gin-gonic/gin"
 )
 
@@ -53,7 +53,10 @@ func AuthMiddleware(conf AuthConf) gin.HandlerFunc {
 				return
 			}
 			if !errors.Is(err, cache.ErrNotFound) {
-				notify.SendErrMessage(ctx, e.Err(err, "AuthSign cache get error"))
+				slog.Default().WarnContext(ctx, "auth sign cache get failed",
+					defined.LogKeyError, err.Error(),
+					defined.LogKeyStack, e.GetErrMessage(e.Err(err), false),
+				)
 			}
 		}
 
@@ -88,7 +91,10 @@ func AuthMiddleware(conf AuthConf) gin.HandlerFunc {
 
 		if conf.Cache != nil {
 			if err := conf.Cache.Set(ctx, signature, signTime); err != nil {
-				notify.SendErrMessage(ctx, e.Err(err, "AuthSign set cache error"))
+				slog.Default().WarnContext(ctx, "auth sign cache set failed",
+					defined.LogKeyError, err.Error(),
+					defined.LogKeyStack, e.GetErrMessage(e.Err(err), false),
+				)
 			}
 		}
 		c.Next()

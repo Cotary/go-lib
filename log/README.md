@@ -68,7 +68,7 @@ func (w *RotateWriter) Close() error
 | `log.Raw(w, level)` | 只写 msg + 换行 |
 | `New()` 不传工厂 | `Raw(os.Stdout, Info)` |
 
-`JSON` / `Text` 内置 `ReplaceAttr`：`Duration` 转秒、剥离 `_alert` 标记。
+`JSON` / `Text` 内置 `ReplaceAttr`：`Duration` 转秒。
 
 ## Factory
 
@@ -140,20 +140,26 @@ Chain(base, A, B, C) == A(B(C(base)))
 
 ## 告警
 
-告警是标记：`AlertKey`（`_alert`）为 true 的记录会转给 `Alerter`。
+进程内告警严格按标准级别触发：**只有日志级别 `>= slog.LevelError` 且显式挂载了 `handler.NewAlert(alerter)` 时才会调用 `Alerter`**；`Debug`/`Info`/`Warn` 只写日志，绝不触发告警。
 
 ```go
-logger.With(log.AlertKey, true).Error("order.pay_failed", "trade_no", tradeNo)
+// 单机环境：将 message.Sender 适配为 Alerter 挂入 Chain
+lark := larkMessage.NewLarkSender(robotPath, secret, nil)
+async := asyncSender.NewAsyncSender(lark, 256)
+alerter := message.NewAlerter(async)
+
+// 根边界输出 Error 触发告警（K8s 环境不挂 NewAlert 时仅输出 level="ERROR" 的 JSON 日志供 OTel 采集）
+logger.ErrorContext(ctx, "order.pay_failed", "trade_no", tradeNo)
 ```
 
 - `Alert` 带 `Title` / `Msg` / `Level` / `Time` / `Attrs`，`Fingerprint()` 用于去重；
-- 标记不会出现在输出里（`NewAlert` 或内置 `JSON`/`Text` 的 `ReplaceAttr` 负责剥离）；
-- 不组合 `NewAlert` 时不会发送。
+- 将 `NewAlert` 放在 `NewContext` 与 `NewRedact` 之后，告警会自动携带 `request_id` 且完成敏感字段脱敏；
+- 不组合 `NewAlert` 时零开销、不发送。
 
 ## 和 GORM 的分工
 
-GORM 的 SQL 日志是纯文本，由 `dao/gormDB` 自己持有 lumberjack 轮转，
-不经过 slog；慢 SQL 告警由 GORM 的 `Sender` 直接发送。
+GORM 的 SQL 明细是纯文本，由 `dao/gormDB` 自己持有 lumberjack 轮转；
+慢 SQL 超阈值时通过 `slog.ErrorContext` 输出，统一复用主日志的上下文与告警管道。
 
 ## 从旧版迁移
 

@@ -356,7 +356,7 @@ func TestRetryMiddleware_NoSideEffects(t *testing.T) {
 
 	authCallCount := 0
 	client := NewFastHTTPClient()
-	builder := NewRequestBuilder(client).NoKeepLog().NoSendErrorMsg()
+	builder := NewRequestBuilder(client).NoKeepLog()
 	builder.Use(
 		func(ctx *Context) {
 			authCallCount++
@@ -389,7 +389,7 @@ func TestRetryMiddleware_4xxNoRetry(t *testing.T) {
 	defer srv.Close()
 
 	client := NewFastHTTPClient()
-	builder := NewRequestBuilder(client).NoKeepLog().NoSendErrorMsg()
+	builder := NewRequestBuilder(client).NoKeepLog()
 	builder.Use(RetryMiddleware(3, 10*time.Millisecond))
 
 	result := builder.Execute(context.Background(), "GET", srv.URL, nil, nil, nil)
@@ -408,7 +408,7 @@ func TestParseTo_EdgeCases(t *testing.T) {
 				Stats:      &ResponseStats{},
 			},
 		}
-		builder := NewRequestBuilder(mockClient).NoKeepLog().NoSendErrorMsg()
+		builder := NewRequestBuilder(mockClient).NoKeepLog()
 		result := builder.Execute(context.Background(), "GET", "https://example.com", nil, nil, nil)
 		err := result.ParseTo("data", nil)
 		assert.NoError(t, err)
@@ -422,7 +422,7 @@ func TestParseTo_EdgeCases(t *testing.T) {
 				Stats:      &ResponseStats{},
 			},
 		}
-		builder := NewRequestBuilder(mockClient).NoKeepLog().NoSendErrorMsg()
+		builder := NewRequestBuilder(mockClient).NoKeepLog()
 		result := builder.Execute(context.Background(), "GET", "https://example.com", nil, nil, nil)
 		var dest string
 		err := result.ParseTo("", &dest)
@@ -437,7 +437,7 @@ func TestParseTo_EdgeCases(t *testing.T) {
 				Stats:      &ResponseStats{},
 			},
 		}
-		builder := NewRequestBuilder(mockClient).NoKeepLog().NoSendErrorMsg()
+		builder := NewRequestBuilder(mockClient).NoKeepLog()
 		result := builder.Execute(context.Background(), "GET", "https://example.com", nil, nil, nil)
 		var dest map[string]interface{}
 		err := result.ParseTo("", &dest)
@@ -452,7 +452,7 @@ func TestParseTo_EdgeCases(t *testing.T) {
 				Stats:      &ResponseStats{},
 			},
 		}
-		builder := NewRequestBuilder(mockClient).NoKeepLog().NoSendErrorMsg()
+		builder := NewRequestBuilder(mockClient).NoKeepLog()
 		result := builder.Execute(context.Background(), "GET", "https://example.com", nil, nil, nil)
 		var dest string
 		err := result.ParseTo("data.user.name", &dest)
@@ -467,7 +467,7 @@ func TestParseTo_EdgeCases(t *testing.T) {
 				Stats:      &ResponseStats{},
 			},
 		}
-		builder := NewRequestBuilder(mockClient).NoKeepLog().NoSendErrorMsg()
+		builder := NewRequestBuilder(mockClient).NoKeepLog()
 		result := builder.Execute(context.Background(), "GET", "https://example.com", nil, nil, nil)
 		var dest map[string]interface{}
 		err := result.ParseTo("", &dest)
@@ -489,7 +489,7 @@ func TestFastHTTPClient_ContextCancel(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	builder := NewRequestBuilder(fastClient).NoKeepLog().NoSendErrorMsg()
+	builder := NewRequestBuilder(fastClient).NoKeepLog()
 	result := builder.Execute(ctx, "GET", srv.URL, nil, nil, nil)
 	elapsed := time.Since(start)
 
@@ -509,7 +509,7 @@ func TestBuildLogMap(t *testing.T) {
 		},
 	}
 
-	builder := NewRequestBuilder(mockClient).NoKeepLog().NoSendErrorMsg()
+	builder := NewRequestBuilder(mockClient).NoKeepLog()
 	builder.Use(TimingMiddleware())
 
 	result := builder.Execute(context.Background(), "GET", "https://example.com/test",

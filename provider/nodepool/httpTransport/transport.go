@@ -60,9 +60,6 @@ func (t *Transport) Execute(ctx context.Context, endpoint string, req *nodepool.
 	if !t.opts.keepLog {
 		builder.NoKeepLog()
 	}
-	if !t.opts.sendErrorMsg {
-		builder.NoSendErrorMsg()
-	}
 	if t.opts.timeout > 0 {
 		builder.SetTimeout(t.opts.timeout)
 	}

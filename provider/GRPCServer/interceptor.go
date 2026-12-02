@@ -17,7 +17,6 @@ import (
 	"github.com/Cotary/go-lib/common/utils"
 	e "github.com/Cotary/go-lib/err"
 	"github.com/Cotary/go-lib/log"
-	"github.com/Cotary/go-lib/notify"
 	"github.com/google/uuid"
 )
 
@@ -51,18 +50,17 @@ func RecoveryStreamInterceptor() grpc.StreamServerInterceptor {
 	}
 }
 
-// handlePanic 把 panic 转成 SystemErr 并记录完整现场。
-//
-// 走收口而不是裸 status：客户端要能拿到 biz_code。
+// handlePanic 把 panic 转成 SystemErr 并以 Error 记录完整现场。
 func handlePanic(ctx context.Context, method string, r any) error {
 	stack := string(debug.Stack())
 
 	slog.Default().ErrorContext(ctx, defined.LogMsgGRPCPanicRecovered,
 		defined.LogKeyMethod, method, defined.LogKeyPanic, r, defined.LogKeyStack, stack)
-	notify.SendErrMessage(ctx, fmt.Errorf("gRPC panic recovered in %s: %v", method, r))
 
-	// 走收口而不是裸 status：客户端要拿到 biz_code 才能区分错误类型。
-	return GRPCErrHandler(ctx, e.NewBusinessErr(e.SystemErr, fmt.Errorf("panic: %v", r))).Err()
+	// 直接组装带 biz_code 的 status，避免再次调用 GRPCErrHandler 重复打印第二条 Error。
+	bizErr := e.NewBusinessErr(e.SystemErr, fmt.Errorf("panic: %v", r))
+	st := status.New(codeOf(bizErr), bizErr.Msg)
+	return attachDetails(ctx, st, bizErr).Err()
 }
 
 // ============================================================================
@@ -210,15 +208,26 @@ func LogUnaryInterceptor(logger *slog.Logger, opts ...LogOption) grpc.UnaryServe
 		resp, err = handler(ctx, req)
 		cost := time.Since(start)
 
+		// 服务端异常已由 GRPCErrHandler / handlePanic 以 Error 记堆栈；访问日志用 Warn 避免重复告警。
 		fields := logFields(ctx, info.FullMethod, err, cost, cfg)
-		if err != nil {
-			logger.ErrorContext(ctx, defined.LogMsgGRPCRequest, log.WithFields(fields)...)
+		if err != nil && isServerErrorCode(status.Code(err)) {
+			logger.WarnContext(ctx, defined.LogMsgGRPCRequest, log.WithFields(fields)...)
 		} else if cfg.slowThreshold > 0 && cost >= cfg.slowThreshold {
 			logger.WarnContext(ctx, defined.LogMsgGRPCRequestSlow, log.WithFields(fields)...)
 		} else {
 			logger.InfoContext(ctx, defined.LogMsgGRPCRequest, log.WithFields(fields)...)
 		}
 		return resp, err
+	}
+}
+
+// isServerErrorCode 判断 gRPC 状态码是否属于服务端异常（客户端参数/未找到/取消等不升级为 Warn 请求日志）。
+func isServerErrorCode(c codes.Code) bool {
+	switch c {
+	case codes.Internal, codes.Unknown, codes.DataLoss, codes.Unavailable, codes.Unimplemented:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -238,8 +247,8 @@ func LogStreamInterceptor(logger *slog.Logger, opts ...LogOption) grpc.StreamSer
 		cost := time.Since(start)
 
 		fields := logFields(ss.Context(), info.FullMethod, err, cost, cfg)
-		if err != nil {
-			logger.ErrorContext(ss.Context(), defined.LogMsgGRPCStream, log.WithFields(fields)...)
+		if err != nil && isServerErrorCode(status.Code(err)) {
+			logger.WarnContext(ss.Context(), defined.LogMsgGRPCStream, log.WithFields(fields)...)
 		} else {
 			logger.InfoContext(ss.Context(), defined.LogMsgGRPCStream, log.WithFields(fields)...)
 		}

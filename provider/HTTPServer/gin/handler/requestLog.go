@@ -189,9 +189,9 @@ func RequestLogMiddleware(opts ...RequestLogOption) gin.HandlerFunc {
 		}
 
 		entry := slog.Default().With(log.WithFields(logField)...)
+		// 5xx 业务/panic 现场已由 HTTPErrHandler / RecoveryHandler 以 Error 记录，
+		// 访问日志使用 Warn 避免与根边界重复触发 >= Error 告警。
 		switch {
-		case status >= 500:
-			entry.ErrorContext(ctx, "request log")
 		case status >= 400:
 			entry.WarnContext(ctx, "request log")
 		default:

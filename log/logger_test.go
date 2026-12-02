@@ -236,7 +236,7 @@ func TestRedactBeforeAlert(t *testing.T) {
 		}
 	})
 
-	lg.With(AlertKey, true).Error("boom", "token", "secret")
+	lg.Error("boom", "token", "secret")
 
 	al.mu.Lock()
 	defer al.mu.Unlock()
@@ -260,34 +260,33 @@ func (f *fakeAlerter) Send(_ context.Context, a Alert) error {
 	return nil
 }
 
-func TestAlertComposed(t *testing.T) {
+func TestAlertAtOrAboveError(t *testing.T) {
 	al := &fakeAlerter{}
-	lg, path := newLogger(t, slog.LevelDebug, func(w io.Writer, _ slog.Level) Factory {
+	lg, path := newLogger(t, slog.LevelDebug, func(w io.Writer, l slog.Level) Factory {
 		return func() slog.Handler {
-			return handler.Chain(newJSONHandler(w), handler.NewAlert(al))
+			return handler.Chain(JSON(w, l)(), handler.NewAlert(al))
 		}
 	})
 
-	lg.With(AlertKey, true).Error("pay_failed", "order_id", 42)
+	// Debug / Info / Warn 均不应触发告警
+	lg.Debug("d")
 	lg.Info("normal")
+	lg.Warn("w")
+	// >= LevelError 才触发告警
+	lg.Error("pay_failed", "order_id", 42)
 
 	al.mu.Lock()
 	n := len(al.alerts)
 	al.mu.Unlock()
 	if n != 1 {
-		t.Fatalf("want 1 alert, got %d", n)
+		t.Fatalf("want 1 alert (>= LevelError), got %d", n)
 	}
-	if strings.Contains(readAll(t, path), AlertKey) {
-		t.Fatal("alert marker should not be logged")
+	recs := readRecords(t, path)
+	if len(recs) != 4 {
+		t.Fatalf("want 4 log records, got %d", len(recs))
 	}
-}
-
-func TestAlertMarkerStrippedWithoutAlerter(t *testing.T) {
-	lg, path := newLogger(t, slog.LevelDebug, useJSON)
-	lg.With(AlertKey, true).Warn("no alerter")
-
-	if strings.Contains(readAll(t, path), AlertKey) {
-		t.Fatal("alert marker should be stripped even without alerter")
+	if recs[3]["level"] != "ERROR" {
+		t.Fatalf("expected level=ERROR, got %v", recs[3]["level"])
 	}
 }
 

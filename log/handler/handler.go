@@ -28,17 +28,6 @@ func recordHasKey(r slog.Record, key string) bool {
 	return found
 }
 
-func withoutAttr(r slog.Record, key string) slog.Record {
-	nr := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
-	r.Attrs(func(a slog.Attr) bool {
-		if a.Key != key {
-			nr.AddAttrs(a)
-		}
-		return true
-	})
-	return nr
-}
-
 // Middleware 包装一个 Handler，返回新的 Handler。
 type Middleware func(next slog.Handler) slog.Handler
 

@@ -37,12 +37,7 @@ func SafeGo(ctx context.Context, F func(ctx context.Context))
 func SafeFunc(ctx context.Context, F func(ctx context.Context))
 ```
 
-`SafeGo` = `go SafeFunc(ctx, F)`。`SafeFunc` 在 defer 中 `recover()`，根据 panic 值类型分别处理：
-
-- panic 值是 `error`：`errors.WithStack` 保留底层信息
-- panic 值是其它类型：`errors.Errorf("panic: %v", v)` 转字符串
-- 最终用 `errors.WithMessage` 拼上 `debug.Stack()`，避免 recover 处吃掉 panic 现场
-- 通过 `notify.SendErrMessage` 告警
+`SafeGo` = `go SafeFunc(ctx, F)`。`SafeFunc` 在 defer 中 `recover()`，捕获后以 `slog.ErrorContext` 输出 panic 值与完整 `debug.Stack()`，交由外层日志管道统一处理。
 
 ### 使用约束
 
@@ -64,7 +59,7 @@ coroutines.SafeGo(ctx, func(ctx context.Context) {
 
 ### 原理
 
-Go 1.23+ 提供 `runtime/debug.SetCrashOutput(f, opts)`：runtime 在打 fatal 时除了打到 stderr，还会把 goroutine traceback 复制写入 `f`。本进程必死，但 dump 文件留下了"遗言"，下次启动读取并通过 notify 通道补报。
+Go 1.23+ 提供 `runtime/debug.SetCrashOutput(f, opts)`：runtime 在打 fatal 时除了打到 stderr，还会把 goroutine traceback 复制写入 `f`。本进程必死，但 dump 文件留下了"遗言"，下次启动读取并以 `slog.ErrorContext` 补报。
 
 ```mermaid
 flowchart LR
@@ -73,12 +68,12 @@ flowchart LR
     File --> SetOut[debug.SetCrashOutput]
     SetOut --> Run[business goroutines]
     Run --> Branch{event}
-    Branch -->|panic| Recover[SafeFunc recover -> notify]
+    Branch -->|panic| Recover["SafeFunc recover -> slog.Error"]
     Branch -->|fatal error| Dump["runtime writes dump -> exit 2"]
     Dump --> Restart[next process start]
     Restart --> Init
-    Init --> Report[ReportPendingCrashes after sender ready]
-    Report --> Notify[notify.SendErrMessage]
+    Init --> Report[ReportPendingCrashes after slog ready]
+    Report --> Log["slog.Error"]
 ```
 
 ### API
@@ -116,12 +111,10 @@ lib.ReportPendingCrashes(ctx)
 每个项目 `main.go` 直接复制下面 4 行，零配置就具备 fatal 兜底能力，目录会按 serverName 自动隔离避免多实例互踩：
 
 ```go
-lib.Init("my-svc", "prod")
-slog.SetDefault(logger)
-
+appctx.SetDefault(appctx.Identity{Service: "my-svc", Env: "prod"})
 flush := lib.BootstrapCrashCapture()      // 第 1 阶段：注册 SetCrashOutput
 
-lib.InitGlobalSender(sender)
+slog.SetDefault(logger)
 flush(coroutines.NewContext("crash-report", appctx.Default())) // 第 2 阶段：补报上次崩溃
 ```
 
@@ -130,7 +123,7 @@ flush(coroutines.NewContext("crash-report", appctx.Default())) // 第 2 阶段�
 - traceback：`all`（含全 goroutine 栈）
 - 单文件读取上限：256 KB
 - `.uploaded` 保留期：7 天
-- 默认 uploader：`notify.SendErrMessage`，与 SafeGo 的 panic 告警同通道
+- 默认 uploader：通过 `slog.Default().ErrorContext` 输出，与 `SafeGo` 的 panic 日志同管道
 - 任何错误均静默吞掉只写日志，**不会让业务起不来**
 
 需要自定义？把 `coroutines.WithXxx` 选项透传进去即可：
@@ -150,8 +143,7 @@ flush := lib.BootstrapCrashCapture(
 如果不用 `BootstrapCrashCapture` 想自己组装：
 
 ```go
-lib.Init("my-svc", "prod")
-slog.SetDefault(logger)
+appctx.SetDefault(appctx.Identity{Service: "my-svc", Env: "prod"})
 
 // crash reporter 必须最早，至少在任何业务 goroutine 启动之前
 if err := lib.InitCrashReporter(
@@ -160,14 +152,13 @@ if err := lib.InitCrashReporter(
     log.Fatal(err)
 }
 
-// notify sender 就绪后再补报
-lib.InitGlobalSender(sender)
+slog.SetDefault(logger)
 _ = lib.ReportPendingCrashes(coroutines.NewContext("crash-report", appctx.Default()))
 ```
 
 约束：
 - `InitCrashReporter` 越晚注册，注册前发生的 fatal 越多被遗漏，只能进 stderr。
-- `ReportPendingCrashes` 必须在 sender 就绪后调用，否则默认 uploader 取不到 sender，告警丢失。
+- `ReportPendingCrashes` 建议在 `slog.SetDefault` 完成后调用，确保补报日志走配置好的 Handler 管道。
 - 重复调用 `InitCrashReporter` 是幂等的（第二次直接返回 nil），不会覆盖已注册的 fd。
 
 ### 工作细节
@@ -190,7 +181,7 @@ _ = lib.ReportPendingCrashes(coroutines.NewContext("crash-report", appctx.Defaul
 
 ### 自定义上报通道
 
-默认 uploader 走 `notify.SendErrMessage`，与 panic 告警同通道。也可以推到 Sentry / 钉钉 / 飞书：
+默认 uploader 通过 `slog.Default().ErrorContext` 输出。也可以自定义推到 Sentry 等平台：
 
 ```go
 lib.InitCrashReporter(

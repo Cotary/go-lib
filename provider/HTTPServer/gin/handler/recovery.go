@@ -3,23 +3,23 @@ package handler
 import (
 	"bytes"
 	"fmt"
-	"github.com/Cotary/go-lib/notify"
-	"github.com/gin-gonic/gin"
-	"github.com/pkg/errors"
 	"log/slog"
 	"net/http"
 	"os"
 	"runtime"
+
+	"github.com/Cotary/go-lib/common/defined"
+	"github.com/gin-gonic/gin"
 )
 
 func RecoveryHandler() gin.RecoveryFunc {
 	return func(c *gin.Context, err any) {
 		ctx := c.Request.Context()
-		errStr := fmt.Sprintf("Panic recovered: %v", err)
 		stackByte := stack(3)
-		fullErrStr := fmt.Sprintf("%v\n%v", errStr, string(stackByte))
-		slog.Default().ErrorContext(ctx, fullErrStr)
-		notify.SendErrMessage(ctx, errors.New(fullErrStr))
+		slog.Default().ErrorContext(ctx, "http panic recovered",
+			defined.LogKeyPanic, err,
+			defined.LogKeyStack, string(stackByte),
+		)
 		c.Status(http.StatusInternalServerError)
 		c.Abort()
 	}

@@ -18,9 +18,6 @@ type (
 	ContextField = handler.ContextField
 )
 
-// AlertKey 是"这条日志要告警"的标记字段名。
-const AlertKey = handler.AlertKey
-
 // Factory 构造一个 slog.Handler，writer 和级别都由调用方在闭包里捕获。
 //
 // 例如：
@@ -57,11 +54,8 @@ func New(factories ...Factory) (*slog.Logger, error) {
 	return slog.New(h), nil
 }
 
-// replaceAttr 统一处理内置格式的属性：Duration 转秒、剥离告警标记。
+// replaceAttr 统一处理内置格式的属性：Duration 转秒。
 func replaceAttr(groups []string, a slog.Attr) slog.Attr {
-	if a.Key == handler.AlertKey {
-		return slog.Attr{}
-	}
 	if a.Value.Kind() == slog.KindDuration {
 		return slog.Float64(a.Key, a.Value.Duration().Seconds())
 	}
