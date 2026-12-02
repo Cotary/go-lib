@@ -20,8 +20,7 @@ const (
 
 // google.rpc.ErrorInfo.metadata 的 key：服务端写、客户端读，必须同源。
 const (
-	MDBizCode = "biz_code"
-	MDData    = "data"
+	MDData = "data"
 )
 
 // BearerScheme 是 authorization 的认证方案前缀（不含空格）。

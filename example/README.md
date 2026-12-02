@@ -274,8 +274,8 @@ const (
 )
 
 var (
-    OrderNotFound    = e.NewCodeErr(OrderNotFoundCode, e.ClassNotFound, "Order not found", e.InfoLevel)
-    OrderAlreadyPaid = e.NewCodeErr(OrderAlreadyPaidCode, e.ClassFailedPrecondition, "Order already paid", e.InfoLevel)
+    OrderNotFound    = e.NewCodeErr(OrderNotFoundCode, e.ClassNotFound, "ORDER_NOT_FOUND", e.InfoLevel)
+    OrderAlreadyPaid = e.NewCodeErr(OrderAlreadyPaidCode, e.ClassFailedPrecondition, "ORDER_ALREADY_PAID", e.InfoLevel)
 )
 ```
 

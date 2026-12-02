@@ -49,8 +49,8 @@ func TestAsBusinessErr_CodeErr(t *testing.T) {
 	if got.Level != ParamErr.Level {
 		t.Errorf("Level = %v; want %v", got.Level, ParamErr.Level)
 	}
-	if got.Msg != ParamErr.Msg {
-		t.Errorf("Msg = %q; want %q", got.Msg, ParamErr.Msg)
+	if got.Reason != ParamErr.Reason {
+		t.Errorf("Reason = %q; want %q", got.Reason, ParamErr.Reason)
 	}
 }
 
@@ -103,19 +103,19 @@ func TestAsBusinessErr_ContextDeadline(t *testing.T) {
 
 // ===== CodeErr.Is =====
 
-// TestCodeErr_Is_SameCode: 业务码相同即匹配
-func TestCodeErr_Is_SameCode(t *testing.T) {
+// TestCodeErr_Is_SameReason: Reason 相同即匹配（即便 Code 为 0，如 gRPC 客户端还原场景）
+func TestCodeErr_Is_SameReason(t *testing.T) {
 	if !errors.Is(ParamErr, ParamErr) {
 		t.Error("expected match")
 	}
-	// 独立构造但码相同 → 仍然匹配
-	other := NewCodeErr(ParamErr.Code, ClassInternal, "other", ErrorLevel)
-	if !errors.Is(other, ParamErr) {
-		t.Error("expected match by code")
+	// 模拟 gRPC 客户端仅凭 ErrorInfo.Reason 还原出来的 CodeErr（Code=0）
+	fromGRPC := NewCodeErr(0, ClassInternal, ParamErr.Reason, ErrorLevel)
+	if !errors.Is(fromGRPC, ParamErr) {
+		t.Error("expected match by reason even with Code=0")
 	}
 }
 
-// TestCodeErr_Is_DiffCode: 业务码不同不匹配
+// TestCodeErr_Is_DiffCode: 业务码与 Reason 不同不匹配
 func TestCodeErr_Is_DiffCode(t *testing.T) {
 	if errors.Is(ParamErr, DataNotExist) {
 		t.Error("expected no match")
@@ -123,12 +123,8 @@ func TestCodeErr_Is_DiffCode(t *testing.T) {
 }
 
 // TestCodeErr_Is_IgnoresClass: 类别不参与判定
-//
-// 【人写】同一类别下可以有多个不同错误
-// （比如「订单不存在」和「用户不存在」都是 NotFound），
-// 所以判定只能靠业务码。
 func TestCodeErr_Is_IgnoresClass(t *testing.T) {
-	differentClass := NewCodeErr(ParamErr.Code, ClassInternal, "Params Error", InfoLevel)
+	differentClass := NewCodeErr(ParamErr.Code, ClassInternal, ParamErr.Reason, InfoLevel)
 	if !errors.Is(differentClass, ParamErr) {
 		t.Error("expected match: class must not affect Is")
 	}
@@ -218,47 +214,49 @@ func TestClassReason_Format(t *testing.T) {
 // TestBuiltinErrors_ClassValid: 所有内置错误的 Class 必须是已知值
 func TestBuiltinErrors_ClassValid(t *testing.T) {
 	all := []*CodeErr{
-		MissingCredentialsErr, CustomErr, SystemErr, FailedErr, ParamErr, DataNotExist,
+		MissingCredentialsErr, SystemErr, FailedErr, ParamErr, DataNotExist,
 		DataExist, AuthErr, SignTimeErr, SignErr, SignReplayErr, VerifyErr,
 		PermissionErr, TimeoutErr, ServiceBusy, RequestLimitExceeded, ConfigErr,
 		Canceled,
 	}
 	for _, ce := range all {
 		if ce.Class > ClassUnauthenticated {
-			t.Errorf("%s: unknown class %v", ce.Msg, ce.Class)
+			t.Errorf("%s: unknown class %v", ce.Reason, ce.Class)
 		}
 	}
 }
 
-// TestBuiltinErrors_CodeUnique: 业务码必须唯一
-//
-// 【人写】业务码是 errors.Is 的判定依据，重复会让两个不同错误无法区分。
-func TestBuiltinErrors_CodeUnique(t *testing.T) {
+// TestBuiltinErrors_CodeAndReasonUnique: 内置错误的 Code 与 Reason 均唯一且默认 Error() 返回 Reason
+func TestBuiltinErrors_CodeAndReasonUnique(t *testing.T) {
 	all := []*CodeErr{
-		MissingCredentialsErr, CustomErr, SystemErr, FailedErr, ParamErr, DataNotExist,
+		MissingCredentialsErr, SystemErr, FailedErr, ParamErr, DataNotExist,
 		DataExist, AuthErr, SignTimeErr, SignErr, SignReplayErr, VerifyErr,
-		PermissionErr, TimeoutErr, ServiceBusy, RequestLimitExceeded, ConfigErr,
+		PermissionErr, TimeoutErr, ServiceBusy, RequestLimitExceeded, ConfigErr, Canceled,
 	}
-	seen := map[int]string{}
+	seenCode := map[int]string{}
+	seenReason := map[string]int{}
 	for _, ce := range all {
-		if prev, ok := seen[ce.Code]; ok {
-			t.Errorf("duplicate code %d: %s and %s", ce.Code, prev, ce.Msg)
+		if prev, ok := seenCode[ce.Code]; ok {
+			t.Errorf("duplicate code %d: %s and %s", ce.Code, prev, ce.Reason)
 		}
-		seen[ce.Code] = ce.Msg
+		seenCode[ce.Code] = ce.Reason
+		if prev, ok := seenReason[ce.Reason]; ok {
+			t.Errorf("duplicate reason %q: code %d and %d", ce.Reason, prev, ce.Code)
+		}
+		seenReason[ce.Reason] = ce.Code
+		if ce.Error() != ce.Reason {
+			t.Errorf("default Error() = %q; want Reason %q", ce.Error(), ce.Reason)
+		}
 	}
 }
 
-// TestRewriteMsg_KeepsFields: RewriteMsg 保留 code/class/level
-func TestRewriteMsg_KeepsFields(t *testing.T) {
-	got := ParamErr.RewriteMsg("new msg")
-	if got.Msg != "new msg" {
-		t.Errorf("Msg = %q; want %q", got.Msg, "new msg")
+// TestBusinessErr_ErrorIsAlwaysReason: BusinessErr.Error() 恒为 Reason，附加信息走 Data
+func TestBusinessErr_ErrorIsAlwaysReason(t *testing.T) {
+	biz := NewBusinessErr(ParamErr, errors.New("internal raw")).SetData(map[string]string{"field": "amount"})
+	if biz.Error() != ParamErr.Reason {
+		t.Errorf("biz.Error() = %q; want %q", biz.Error(), ParamErr.Reason)
 	}
-	if got.Code != ParamErr.Code || got.Class != ParamErr.Class || got.Level != ParamErr.Level {
-		t.Error("RewriteMsg must preserve code/class/level")
-	}
-	// 原实例不能被改动
-	if ParamErr.Msg != "Params Error" {
-		t.Error("original must not be mutated")
+	if !errors.Is(biz, ParamErr) {
+		t.Error("errors.Is(biz, ParamErr) should be true")
 	}
 }

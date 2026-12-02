@@ -5,15 +5,18 @@ import (
 	"errors"
 )
 
-// BusinessErr 是协议无关的业务错误：一个错误声明 + 真实错误 + 附加数据。
+// BusinessErr 是协议无关的业务错误：一个固定错误声明 + 内部真实错误 + 对外结构化附加数据。
 //
-// 它是传输层收口点处理的对象：HTTP 把它渲染成 JSON body，
-// gRPC 把它渲染成 status + details。
+// 职责正交、零重叠：
+//   - CodeErr：固定身份（Code / Class / Reason / Level），对外主文案恒为 Reason；
+//   - Err：对内真实错误链与堆栈，仅进服务端 slog，不发给生产客户端；
+//   - Data：对外可变上下文（[]FieldViolation、map[string]string 或业务结构）。
 type BusinessErr struct {
 	*CodeErr
-	// Err 真实错误。内部用（日志、告警、堆栈），不发给客户端。
+	// Err 真实错误。内部用（日志、堆栈），不发给客户端。
 	Err error `json:"-"`
-	// Data 附加数据。发给客户端，用于补充错误上下文（如登录入口）。
+	// Data 附加数据。HTTP 渲染进 body.data；gRPC 中 []FieldViolation 转 BadRequest，
+	// map[string]string 直接展平进 ErrorInfo.metadata。
 	Data interface{} `json:"data"`
 }
 
@@ -25,13 +28,13 @@ func NewBusinessErr(codeErr *CodeErr, errs ...error) *BusinessErr {
 	}
 	return &BusinessErr{
 		CodeErr: codeErr,
-		Err:     Err(err, codeErr.Msg),
+		Err:     Err(err, codeErr.EffectiveReason()),
 	}
 }
 
-// Error 返回面向用户的文案。
+// Error 返回固定错误标识（CodeErr.Reason）。
 func (t *BusinessErr) Error() string {
-	if t.CodeErr == nil {
+	if t == nil || t.CodeErr == nil {
 		return ""
 	}
 	return t.CodeErr.Error()
@@ -42,7 +45,7 @@ func (t *BusinessErr) Unwrap() error {
 	return t.Err
 }
 
-// SetData 附加数据，返回自身以便链式调用。
+// SetData 附加对外上下文数据，返回自身以便链式调用。
 func (t *BusinessErr) SetData(data interface{}) *BusinessErr {
 	t.Data = data
 	return t

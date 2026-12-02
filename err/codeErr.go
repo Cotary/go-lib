@@ -167,65 +167,75 @@ func (c Class) Reason() string {
 // 业务错误
 // ============================================================================
 
-// CodeErr 是协议无关的业务错误声明。
+// CodeErr 是协议无关的编译期错误声明（纯类型，对外主文案恒为 Reason）。
 //
-// 业务层只负责声明「这是什么错、什么类别、什么级别」，
-// 不写日志、不发告警、不关心 HTTP 还是 gRPC——那是传输层收口点的事。
+// 业务层只负责声明「这是什么错（Code/Reason）、什么类别（Class）、什么级别（Level）」；
+// 需要返回给客户端的可变上下文（字段校验明细、业务参数等）统一放进 BusinessErr.Data。
 type CodeErr struct {
-	// Code 业务码。一个服务内唯一标识一个错误，errors.Is 按它判定。
+	// Code HTTP 侧数字业务码（服务内唯一）。
 	Code int `json:"code"`
-	// Msg 面向用户的文案。
-	Msg string `json:"message"`
-	// Level 告警级别。<= WarnLevel 的错误会在传输层收口点触发告警。
+	// Reason 机器可读的稳定错误标识（UPPER_SNAKE_CASE，如 ORDER_NOT_FOUND），
+	// 同时作为 gRPC ErrorInfo.reason、默认对外文案与 errors.Is 的首要判定依据。
+	Reason string `json:"reason"`
+	// Level 日志与告警级别。<= WarnLevel 的错误会在传输层收口点输出 Error 日志。
 	Level Level `json:"-"`
-	// Class 错误类别。传输层据此决定协议层的错误表达。
+	// Class 错误类别。传输层据此决定协议层的错误表达（gRPC status.code）。
 	Class Class `json:"-"`
 }
 
-// NewCodeErr 构造业务错误。
+// NewCodeErr 构造业务错误声明。
 //
-//	code  业务码，服务内唯一
-//	class 错误类别，对应 google.rpc.Code 的语义
-//	msg   面向用户的文案
-//	level 告警级别
-func NewCodeErr(code int, class Class, msg string, level Level) *CodeErr {
+//	code   HTTP 侧数字业务码（服务内唯一）
+//	class  错误类别，对应 google.rpc.Code 的语义
+//	reason 稳定错误标识（UPPER_SNAKE_CASE），为空时回退到 class.Reason()
+//	level  严重级别
+func NewCodeErr(code int, class Class, reason string, level Level) *CodeErr {
+	if reason == "" {
+		reason = class.Reason()
+	}
 	return &CodeErr{
-		Code:  code,
-		Msg:   msg,
-		Level: level,
-		Class: class,
+		Code:   code,
+		Reason: reason,
+		Level:  level,
+		Class:  class,
 	}
 }
 
-// Error 返回面向用户的文案。
-func (e *CodeErr) Error() string {
-	return e.Msg
+// EffectiveReason 返回有效的错误标识；Reason 为空时回退到 Class.Reason()。
+func (e *CodeErr) EffectiveReason() string {
+	if e == nil {
+		return ""
+	}
+	if e.Reason != "" {
+		return e.Reason
+	}
+	return e.Class.Reason()
 }
 
-// RewriteMsg 换掉文案，保留 code / class / level。
-func (e *CodeErr) RewriteMsg(msg string) *CodeErr {
-	return NewCodeErr(e.Code, e.Class, msg, e.Level)
+// Error 返回错误标识（Reason）。
+func (e *CodeErr) Error() string {
+	return e.EffectiveReason()
 }
 
 // WithClass 换掉类别，返回新实例。
 func (e *CodeErr) WithClass(class Class) *CodeErr {
-	return NewCodeErr(e.Code, class, e.Msg, e.Level)
+	return NewCodeErr(e.Code, class, e.Reason, e.Level)
 }
 
-// WithLevel 换掉告警级别，返回新实例。
+// WithLevel 换掉级别，返回新实例。
 func (e *CodeErr) WithLevel(level Level) *CodeErr {
-	return NewCodeErr(e.Code, e.Class, e.Msg, level)
+	return NewCodeErr(e.Code, e.Class, e.Reason, level)
 }
 
-// Is 让 errors.Is 按业务码判定，而不是按指针比较。
-//
-// 【人写】业务码在服务内唯一标识一个错误，所以只比 Code。
-// 类别不参与判定：同一个类别下可以有多个不同错误
-// （比如「订单不存在」和「用户不存在」都是 NotFound）。
+// Is 让 errors.Is 优先按稳定 Reason 判定（跨 gRPC 无需数字 biz_code 也能匹配）；
+// 任一方无 Reason 时回退到数字 Code 判定。
 func (e *CodeErr) Is(target error) bool {
 	t, ok := target.(*CodeErr)
 	if !ok {
 		return false
 	}
-	return e.Code == t.Code
+	if e.Reason != "" && t.Reason != "" {
+		return e.Reason == t.Reason
+	}
+	return e.Code != 0 && e.Code == t.Code
 }

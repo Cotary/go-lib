@@ -132,28 +132,28 @@ fmt.Println(e.GetErrMessage(err, false))
 
 ### 业务错误码
 
-错误分三个维度：**类别**（协议层怎么表达）、**业务码**（服务内唯一标识）、**文案**（面向用户）。
+错误声明由 `Code`（HTTP 数字码）、`Class`（gRPC 状态码）、`Reason`（稳定 `UPPER_SNAKE_CASE` 标识）和 `Level` 组成；对外主文案恒为 `Reason`，所有可变上下文统一放进 `Data`（`[]FieldViolation` 或 `map[string]string`）：
 
 ```go
-// 定义业务错误：业务码 + 类别 + 文案 + 告警级别
+// 定义业务错误：HTTP 码 + 类别 + Reason + 级别（纯错误类型，不存动态文案）
 var (
-    ParamErr  = e.NewCodeErr(10003, e.ClassInvalidArgument, "参数错误", e.InfoLevel)
-    AuthErr   = e.NewCodeErr(10006, e.ClassUnauthenticated,   "未授权",   e.InfoLevel)
-    OrderNotFound = e.NewCodeErr(20001, e.ClassNotFound,        "订单不存在", e.InfoLevel)
+    ParamErr            = e.NewCodeErr(10102, e.ClassInvalidArgument, "INVALID_PARAM", e.InfoLevel)
+    AuthErr             = e.NewCodeErr(10105, e.ClassUnauthenticated, "AUTH_FAILED", e.InfoLevel)
+    InsufficientBalance = e.NewCodeErr(20003, e.ClassFailedPrecondition, "INSUFFICIENT_BALANCE", e.InfoLevel)
 )
 
-// 在 handler 中使用
-return nil, e.NewBusinessErr(ParamErr, err).SetData(err.Error())
-// 响应: {"code":10003,"reason":"INVALID_ARGUMENT","msg":"参数错误","data":"name is required"}
+// 在 handler 中使用（可变参数走 SetData，底层 err 只进服务端日志）
+return nil, e.NewBusinessErr(InsufficientBalance, nil).SetData(map[string]string{"current": "10.50", "required": "99.00"})
+// HTTP 响应: {"code":20003,"msg":"INSUFFICIENT_BALANCE","data":{"current":"10.50","required":"99.00"}}
+// gRPC 响应: status(code=FailedPrecondition, message="INSUFFICIENT_BALANCE") + ErrorInfo(reason="INSUFFICIENT_BALANCE", metadata={"current":"10.50","required":"99.00"})
 ```
 
-`e.Class` 的取值与 `google.rpc.Code` 一致（0~16），所以同一个错误声明在 HTTP 和 gRPC 上都能用：
+`e.Class` 的取值与 `google.rpc.Code` 一致（0~16），HTTP 与 gRPC 各取所需：
 
 | | HTTP | gRPC |
 |---|---|---|
-| 类别 | `reason` 字段 | `status.code` |
-| 业务码 | `code` 字段 | `ErrorInfo.metadata.biz_code` |
-| 文案 | `msg` 字段 | `status.message` |
+| 标识 / 主文案 | `code` + `msg`（恒为 `Reason`） | `status.code` + `ErrorInfo.reason` + `status.message`（恒为 `Reason`） |
+| 可变上下文 | `data`（`[]FieldViolation` / `map`） | `BadRequest` / `ErrorInfo.metadata` |
 
 **错误收口只有一处**（HTTP 和 gRPC 各一个收口点，逻辑一致）：`Level <= e.WarnLevel` 时输出 `slog.ErrorContext` 并附带第一现场堆栈，`InfoLevel` 仅记普通 Info 日志。业务层只声明错误语义，不写错误日志也不碰通知渠道；外层 K8s 通过 OTel 采集日志，单机可按需在 `slog` 挂载 `handler.NewAlert(message.NewAlerter(sender))`（仅 `>= slog.LevelError` 触发）。
 

@@ -33,15 +33,17 @@ func HTTPErrHandler(ctx context.Context, err error) *e.BusinessErr {
 	if bizErr.Level <= e.WarnLevel {
 		slog.Default().ErrorContext(ctx, "http business error",
 			"code", bizErr.Code,
+			"reason", bizErr.EffectiveReason(),
 			"class", bizErr.Class.String(),
-			"msg", bizErr.Msg,
+			"msg", bizErr.Error(),
 			defined.LogKeyStack, e.GetErrMessage(err, false),
 		)
 	} else {
 		attrs := []any{
 			"code", bizErr.Code,
+			"reason", bizErr.EffectiveReason(),
 			"class", bizErr.Class.String(),
-			"msg", bizErr.Msg,
+			"msg", bizErr.Error(),
 		}
 		if bizErr.Err != nil {
 			attrs = append(attrs, defined.LogKeyError, bizErr.Err.Error())

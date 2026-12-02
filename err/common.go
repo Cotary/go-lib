@@ -12,14 +12,13 @@ package e
 //
 // 都避开 0~16（gRPC 状态码）和 0（HTTP 成功码），客户端还原时不会撞车。
 //
-// 业务码只在服务内有意义，跨网络传输时会被放进
-// google.rpc.ErrorInfo.metadata.biz_code，客户端据此还原。
+// 业务码用于 HTTP 响应体的 code 字段；
+// gRPC 侧统一使用 ErrorInfo.reason（UPPER_SNAKE_CASE 常量）标识错误，不再透传数字 biz_code。
 
 const (
 	SystemErrCode = iota + 10001
 	FailedErrCode
 	CanceledErrCode
-	CustomErrCode
 )
 const (
 	MissingCredentialsErrCode = iota + 10101
@@ -51,29 +50,24 @@ const (
 //
 // Class 决定协议层的错误表达（gRPC 的 status code）。
 var (
-	// MissingCredentialsErr 表示请求没带凭证（没登录）。
-	//
-	// 和 AuthErr / SignErr 的区别：那些是「带了凭证但无效」，
-	// 这个是「压根没带」。客户端据此决定是跳登录页还是提示重新认证。
-	CustomErr = NewCodeErr(CustomErrCode, ClassUnknown, "Custom Error", InfoLevel)
-	Canceled  = NewCodeErr(CanceledErrCode, ClassCanceled, "Request canceled", InfoLevel)
+	Canceled = NewCodeErr(CanceledErrCode, ClassCanceled, "REQUEST_CANCELED", InfoLevel)
 
-	SystemErr             = NewCodeErr(SystemErrCode, ClassInternal, "System abnormality", PanicLevel)
-	FailedErr             = NewCodeErr(FailedErrCode, ClassInternal, "Operation failed", ErrorLevel)
-	ParamErr              = NewCodeErr(ParamErrCode, ClassInvalidArgument, "Params Error", InfoLevel)
-	MissingCredentialsErr = NewCodeErr(MissingCredentialsErrCode, ClassUnauthenticated, "Login credentials missing", InfoLevel)
-	DataNotExist          = NewCodeErr(DataNotExistCode, ClassNotFound, "Data Not Exist", InfoLevel)
-	DataExist             = NewCodeErr(DataExistCode, ClassAlreadyExists, "Data Exist", InfoLevel)
-	AuthErr               = NewCodeErr(AuthErrCode, ClassUnauthenticated, "Auth Error", InfoLevel)
-	SignTimeErr           = NewCodeErr(SignTimeErrCode, ClassUnauthenticated, "Sign Time Error", InfoLevel)
-	SignErr               = NewCodeErr(SignErrCode, ClassUnauthenticated, "Sign Error", InfoLevel)
-	SignReplayErr         = NewCodeErr(SignReplayErrCode, ClassUnauthenticated, "Sign Replay Error", InfoLevel)
-	VerifyErr             = NewCodeErr(VerifyErrCode, ClassPermissionDenied, "Verify Error", InfoLevel)
-	PermissionErr         = NewCodeErr(PermissionErrCode, ClassPermissionDenied, "Permission Denied", InfoLevel)
-	TimeoutErr            = NewCodeErr(TimeoutErrCode, ClassDeadlineExceeded, "Request Timeout", InfoLevel)
-	ServiceBusy           = NewCodeErr(ServiceBusyErrCode, ClassResourceExhausted, "The service is busy", InfoLevel)
-	RequestLimitExceeded  = NewCodeErr(LimitExceedCode, ClassResourceExhausted, "Request limit exceeded", InfoLevel)
-	ConfigErr             = NewCodeErr(ConfigErrCode, ClassFailedPrecondition, "Config Error", InfoLevel)
+	SystemErr             = NewCodeErr(SystemErrCode, ClassInternal, "SYSTEM_ERROR", PanicLevel)
+	FailedErr             = NewCodeErr(FailedErrCode, ClassInternal, "OPERATION_FAILED", ErrorLevel)
+	ParamErr              = NewCodeErr(ParamErrCode, ClassInvalidArgument, "INVALID_PARAM", InfoLevel)
+	MissingCredentialsErr = NewCodeErr(MissingCredentialsErrCode, ClassUnauthenticated, "MISSING_CREDENTIALS", InfoLevel)
+	DataNotExist          = NewCodeErr(DataNotExistCode, ClassNotFound, "DATA_NOT_EXIST", InfoLevel)
+	DataExist             = NewCodeErr(DataExistCode, ClassAlreadyExists, "DATA_EXIST", InfoLevel)
+	AuthErr               = NewCodeErr(AuthErrCode, ClassUnauthenticated, "AUTH_FAILED", InfoLevel)
+	SignTimeErr           = NewCodeErr(SignTimeErrCode, ClassUnauthenticated, "SIGN_TIME_EXPIRED", InfoLevel)
+	SignErr               = NewCodeErr(SignErrCode, ClassUnauthenticated, "INVALID_SIGN", InfoLevel)
+	SignReplayErr         = NewCodeErr(SignReplayErrCode, ClassUnauthenticated, "SIGN_REPLAY", InfoLevel)
+	VerifyErr             = NewCodeErr(VerifyErrCode, ClassPermissionDenied, "VERIFY_FAILED", InfoLevel)
+	PermissionErr         = NewCodeErr(PermissionErrCode, ClassPermissionDenied, "PERMISSION_DENIED", InfoLevel)
+	TimeoutErr            = NewCodeErr(TimeoutErrCode, ClassDeadlineExceeded, "REQUEST_TIMEOUT", InfoLevel)
+	ServiceBusy           = NewCodeErr(ServiceBusyErrCode, ClassResourceExhausted, "SERVICE_BUSY", InfoLevel)
+	RequestLimitExceeded  = NewCodeErr(LimitExceedCode, ClassResourceExhausted, "RATE_LIMIT_EXCEEDED", InfoLevel)
+	ConfigErr             = NewCodeErr(ConfigErrCode, ClassFailedPrecondition, "CONFIG_ERROR", InfoLevel)
 )
 
 // ============================================================================

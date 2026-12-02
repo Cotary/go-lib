@@ -2,6 +2,9 @@ package handler
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 
@@ -11,6 +14,7 @@ import (
 	"github.com/Cotary/go-lib/provider/HTTPServer/gin/utils"
 	"github.com/Cotary/go-lib/provider/HTTPServer/response"
 	"github.com/gin-gonic/gin"
+	"github.com/go-playground/validator/v10"
 )
 
 type HandlerFuncWrapper func(c *gin.Context) (any, error)
@@ -50,7 +54,7 @@ func CD[T any, R any](wrapper ServiceFuncWrapper[T, R], hooks ...controllerHook.
 		}
 
 		if err = c.ShouldBind(req); err != nil {
-			return nil, e.NewBusinessErr(e.ParamErr, err).SetData(err.Error())
+			return nil, bindErrorToBusinessErr(err)
 		}
 		c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 
@@ -72,4 +76,63 @@ func CD[T any, R any](wrapper ServiceFuncWrapper[T, R], hooks ...controllerHook.
 		}
 		return chain()
 	})
+}
+
+// bindErrorToBusinessErr 将参数绑定/校验错误转换为安全的结构化 Data（[]FieldViolation 或安全提示），
+// msg 保持为固定 Reason（INVALID_PARAM），避免与 Data 职责重叠，也不暴露 Go 内部结构体名。
+func bindErrorToBusinessErr(err error) *e.BusinessErr {
+	var valErrs validator.ValidationErrors
+	if errors.As(err, &valErrs) && len(valErrs) > 0 {
+		violations := make([]e.FieldViolation, 0, len(valErrs))
+		for _, fe := range valErrs {
+			violations = append(violations, e.FieldViolation{
+				Field:       fe.Field(),
+				Description: formatValidationError(fe),
+			})
+		}
+		return e.NewBusinessErr(e.ParamErr, err).SetData(violations)
+	}
+
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		desc := fmt.Sprintf("field %q expects %s", typeErr.Field, typeErr.Type.String())
+		if typeErr.Field == "" {
+			desc = "invalid request body type"
+		}
+		return e.NewBusinessErr(e.ParamErr, err).
+			SetData([]e.FieldViolation{{Field: typeErr.Field, Description: desc}})
+	}
+
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return e.NewBusinessErr(e.ParamErr, err).SetData("invalid request body")
+	}
+
+	return e.NewBusinessErr(e.ParamErr, err).SetData("invalid request parameters")
+}
+
+func formatValidationError(fe validator.FieldError) string {
+	field := fe.Field()
+	switch fe.Tag() {
+	case "required":
+		return fmt.Sprintf("%s is required", field)
+	case "email":
+		return fmt.Sprintf("%s must be a valid email", field)
+	case "min":
+		return fmt.Sprintf("%s must be at least %s", field, fe.Param())
+	case "max":
+		return fmt.Sprintf("%s must be at most %s", field, fe.Param())
+	case "gt":
+		return fmt.Sprintf("%s must be greater than %s", field, fe.Param())
+	case "gte":
+		return fmt.Sprintf("%s must be greater than or equal to %s", field, fe.Param())
+	case "lt":
+		return fmt.Sprintf("%s must be less than %s", field, fe.Param())
+	case "lte":
+		return fmt.Sprintf("%s must be less than or equal to %s", field, fe.Param())
+	case "oneof":
+		return fmt.Sprintf("%s must be one of [%s]", field, fe.Param())
+	default:
+		return fmt.Sprintf("%s failed validation (%s)", field, fe.Tag())
+	}
 }

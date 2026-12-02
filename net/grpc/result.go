@@ -58,7 +58,7 @@ func IsNotFound(err error) bool {
 // IsUnauthenticated 判断错误是否需要认证。
 //
 // 「没登录」「token 过期」「签名错误」都属于这一类，
-// 细分靠 biz_code（grpcx.BizCode）或业务码判定。
+// 细分靠 ErrorInfo.reason（grpcx.Reason）或 errors.Is 判定。
 func IsUnauthenticated(err error) bool {
 	return Code(err) == codes.Unauthenticated
 }

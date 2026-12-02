@@ -20,49 +20,41 @@ const (
 
 // 业务错误实例。
 //
-// 【三个维度】
-//   - Code  业务码，服务内唯一，errors.Is 按它判定
-//   - Class 错误类别，决定协议层怎么表达（gRPC 的 status code）
-//   - Msg   面向用户的文案
-//
-// Class 决定客户端能不能做出正确决策：
-//   - ClassNotFound          资源不存在
-//   - ClassFailedPrecondition 状态不允许（订单已支付、余额不足）
-//   - ClassPermissionDenied  凭证有效但没权限
-//   - ClassUnavailable       下游故障，客户端可以退避重试
-//
-// Level 决定告警级别：
-//   - e.InfoLevel：业务正常分支（如数据不存在），仅记日志
-//   - e.ErrorLevel：需关注的错误，触发告警
-//   - e.PanicLevel：严重错误，立即告警
+// 【四个维度】
+//   - Code   HTTP 侧数字业务码（服务内唯一）
+//   - Class  错误类别（gRPC status.code）
+//   - Reason 稳定错误标识（UPPER_SNAKE_CASE，gRPC ErrorInfo.reason 与 errors.Is 判定依据；未传 Msg 时默认作为对外文案）
+//   - Level  日志与告警级别（<= WarnLevel 在收口点打 Error）
 var (
 	OrderNotFound = e.NewCodeErr(OrderNotFoundCode, e.ClassNotFound,
-		"Order not found", e.InfoLevel)
+		"ORDER_NOT_FOUND", e.InfoLevel)
 	OrderAlreadyPaid = e.NewCodeErr(OrderAlreadyPaidCode, e.ClassFailedPrecondition,
-		"Order already paid", e.InfoLevel)
+		"ORDER_ALREADY_PAID", e.InfoLevel)
 	InsufficientBalance = e.NewCodeErr(InsufficientBalanceCode, e.ClassFailedPrecondition,
-		"Insufficient balance", e.InfoLevel)
+		"INSUFFICIENT_BALANCE", e.InfoLevel)
 	AccountDisabled = e.NewCodeErr(AccountDisabledCode, e.ClassPermissionDenied,
-		"Account disabled", e.InfoLevel)
+		"ACCOUNT_DISABLED", e.InfoLevel)
 	payGatewayErr = e.NewCodeErr(payGatewayErrCode, e.ClassUnavailable,
-		"pay gateway error", e.ErrorLevel)
+		"PAY_GATEWAY_ERROR", e.ErrorLevel)
 )
 
 // ===== 使用方式 =====
 //
-// HTTP 层返回业务错误（客户端可见）：
+// 1. 普通业务错误（对外 msg 恒为 Reason）：
 //   return nil, e.NewBusinessErr(defined.OrderNotFound, nil)
 //
-// 携带底层错误信息（底层错误不暴露给客户端，但会记录到日志/告警）：
+// 2. 带动态业务参数（HTTP 进 data，gRPC 自动展平进 ErrorInfo.metadata）：
+//   return nil, e.NewBusinessErr(defined.InsufficientBalance, nil).
+//       SetData(map[string]string{"current": cur, "required": need})
+//
+// 3. 携带底层错误信息（底层错误只进服务端 slog.Error + 堆栈，不暴露给客户端）：
 //   return nil, e.NewBusinessErr(defined.payGatewayErr, err)
 //
-// 包装底层错误（保留堆栈，向上传播）：
+// 4. 包装底层错误（保留堆栈，向上传播）：
 //   return nil, e.Err(err)
 //
-// 附带额外数据返回给客户端：
-//   return nil, e.NewBusinessErr(e.ParamErr, err).SetData("field 'amount' is required")
-//
-// 字段级校验错误（gRPC 侧转成 google.rpc.BadRequest）：
-//   return nil, e.NewBusinessErr(e.ParamErr, err).SetData([]e.FieldViolation{
-//       {Field: "amount", Description: "amount is required"},
-//   })
+// 5. 字段级校验错误（HTTP 进 data，gRPC 转成 google.rpc.BadRequest）：
+//   return nil, e.NewBusinessErr(e.ParamErr, err).
+//       SetData([]e.FieldViolation{
+//           {Field: "amount", Description: "amount is required"},
+//       })

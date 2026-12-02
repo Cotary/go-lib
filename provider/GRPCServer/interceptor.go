@@ -57,9 +57,9 @@ func handlePanic(ctx context.Context, method string, r any) error {
 	slog.Default().ErrorContext(ctx, defined.LogMsgGRPCPanicRecovered,
 		defined.LogKeyMethod, method, defined.LogKeyPanic, r, defined.LogKeyStack, stack)
 
-	// 直接组装带 biz_code 的 status，避免再次调用 GRPCErrHandler 重复打印第二条 Error。
+	// 直接组装带 ErrorInfo 的 status，避免再次调用 GRPCErrHandler 重复打印第二条 Error。
 	bizErr := e.NewBusinessErr(e.SystemErr, fmt.Errorf("panic: %v", r))
-	st := status.New(codeOf(bizErr), bizErr.Msg)
+	st := status.New(codeOf(bizErr), bizErr.Error())
 	return attachDetails(ctx, st, bizErr).Err()
 }
 
@@ -393,7 +393,7 @@ func ValidateInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		if v, ok := req.(Validator); ok {
 			if err := v.Validate(); err != nil {
-				return nil, GRPCErrHandler(ctx, e.NewBusinessErr(e.ParamErr, err)).Err()
+				return nil, GRPCErrHandler(ctx, e.NewBusinessErr(e.ParamErr, err).SetData(err.Error())).Err()
 			}
 		}
 		return handler(ctx, req)

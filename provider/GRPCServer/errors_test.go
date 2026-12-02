@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/Cotary/go-lib/common/appctx"
 	"github.com/Cotary/go-lib/common/defined"
 	e "github.com/Cotary/go-lib/err"
+	grpcx "github.com/Cotary/go-lib/net/grpc"
 )
 
 // ===== 错误码 → status code 映射 =====
@@ -39,7 +39,6 @@ func TestCodeOf_BuiltinErrors(t *testing.T) {
 		{"Config", e.ConfigErr, codes.FailedPrecondition},
 		{"Failed", e.FailedErr, codes.Internal},
 		{"System", e.SystemErr, codes.Internal},
-		{"Custom", e.CustomErr, codes.Unknown},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -59,51 +58,63 @@ func TestGRPCErrHandler_ClassToStatusCode(t *testing.T) {
 	}
 }
 
-// ===== 业务码不进 status code，只进 details =====
+// ===== gRPC 走标准 ErrorInfo.reason + status.message，不再传 biz_code =====
 
-// TestGRPCErrHandler_BizCodeNotStatusCode: 业务码不进 status code，只进 metadata
-//
-// 【关键设计】status code 只有 17 个取值，是「类别」；
-// 业务码要能区分同类别的不同错误，必须走 details。
-func TestGRPCErrHandler_BizCodeNotStatusCode(t *testing.T) {
-	const bizCode = 20001
-	bizErr := e.NewCodeErr(bizCode, e.ClassNotFound, "Order not found", e.InfoLevel)
+// TestGRPCErrHandler_ReasonAndMetadata: reason 进 ErrorInfo.Reason，map[string]string 展平进 Metadata，无 biz_code，且客户端可还原匹配
+func TestGRPCErrHandler_ReasonAndMetadata(t *testing.T) {
+	insufficient := e.NewCodeErr(20003, e.ClassFailedPrecondition, "INSUFFICIENT_BALANCE", e.InfoLevel)
 
-	st := GRPCErrHandler(context.Background(), e.NewBusinessErr(bizErr, nil))
+	st := GRPCErrHandler(context.Background(), e.NewBusinessErr(insufficient, nil).SetData(map[string]string{
+		"current":  "10.50",
+		"required": "99.00",
+	}))
 
-	if int(st.Code()) != int(e.ClassNotFound) {
-		t.Errorf("status code = %v; want %v (class value)", st.Code(), e.ClassNotFound)
+	if int(st.Code()) != int(e.ClassFailedPrecondition) {
+		t.Errorf("status code = %v; want %v (class value)", st.Code(), e.ClassFailedPrecondition)
+	}
+	if st.Message() != "INSUFFICIENT_BALANCE" {
+		t.Errorf("status message = %q; want %q", st.Message(), "INSUFFICIENT_BALANCE")
 	}
 
 	info := errorInfoOf(t, st)
-	if got := info.Metadata[defined.MDBizCode]; got != strconv.Itoa(bizCode) {
-		t.Errorf("%s = %q; want %q", defined.MDBizCode, got, strconv.Itoa(bizCode))
+	if info.Reason != "INSUFFICIENT_BALANCE" {
+		t.Errorf("Reason = %q; want %q", info.Reason, "INSUFFICIENT_BALANCE")
 	}
-	// 文案只走 status.message，details 里不重复
-	if got, has := info.Metadata["msg"]; has {
-		t.Errorf(`metadata["msg"] = %q; details 里不应再带文案`, got)
+	if _, has := info.Metadata["biz_code"]; has {
+		t.Errorf("metadata should not contain biz_code, got %v", info.Metadata)
+	}
+	if info.Metadata["current"] != "10.50" || info.Metadata["required"] != "99.00" {
+		t.Errorf("metadata = %v; want current=10.50 required=99.00", info.Metadata)
+	}
+
+	// 客户端通过 ToBusinessError 还原后，errors.Is 按 Reason 精准匹配，且还原 Metadata
+	recovered, ok := grpcx.ToBusinessError(st.Err())
+	if !ok {
+		t.Fatal("expected ToBusinessError to succeed")
+	}
+	if !errors.Is(recovered, insufficient) {
+		t.Errorf("errors.Is(recovered, insufficient) = false; recovered=%+v", recovered)
+	}
+	gotMeta, _ := recovered.Data.(map[string]string)
+	if gotMeta["current"] != "10.50" || gotMeta["required"] != "99.00" {
+		t.Errorf("recovered.Data = %#v; want map with current/required", recovered.Data)
 	}
 }
 
-// ===== reason 用业务文案 =====
-
-// TestGRPCErrHandler_ReasonIsMessage: reason 放业务文案，方便排查时直接读懂。
-//
-// 【为什么不是类别常量】类别已经由 status.code 表达（17 大类），
-// reason 再放一遍是同一信息的两种写法，且客户端会因两者不一致而出错。
-func TestGRPCErrHandler_ReasonIsMessage(t *testing.T) {
+// TestGRPCErrHandler_DefaultMessageFallsBackToReason: 未设置 Msg 时，status.message 默认使用 Reason
+func TestGRPCErrHandler_DefaultMessageFallsBackToReason(t *testing.T) {
 	st := GRPCErrHandler(context.Background(), e.NewBusinessErr(e.DataNotExist, nil))
 
 	info := errorInfoOf(t, st)
-	if info.Reason != e.DataNotExist.Msg {
-		t.Errorf("Reason = %q; want %q（应与业务文案一致）", info.Reason, e.DataNotExist.Msg)
+	if info.Reason != e.DataNotExist.Reason {
+		t.Errorf("Reason = %q; want %q", info.Reason, e.DataNotExist.Reason)
+	}
+	if st.Message() != e.DataNotExist.Reason {
+		t.Errorf("Message = %q; want fallback to Reason %q", st.Message(), e.DataNotExist.Reason)
 	}
 }
 
-// TestGRPCErrHandler_ReasonDistinguishes: 同类别的不同错误，reason 也不同。
-//
-// 「没登录」和「签名过期」都是 UNAUTHENTICATED(16)，
-// status.code 相同，靠 reason 文案和 biz_code 区分。
+// TestGRPCErrHandler_ReasonDistinguishes: 同类别的不同错误，reason 不同。
 func TestGRPCErrHandler_ReasonDistinguishes(t *testing.T) {
 	missing := GRPCErrHandler(context.Background(), e.NewBusinessErr(e.MissingCredentialsErr, nil))
 	signExpired := GRPCErrHandler(context.Background(), e.NewBusinessErr(e.SignTimeErr, nil))
@@ -114,28 +125,20 @@ func TestGRPCErrHandler_ReasonDistinguishes(t *testing.T) {
 	if r1, r2 := errorInfoOf(t, missing).Reason, errorInfoOf(t, signExpired).Reason; r1 == r2 {
 		t.Errorf("expected different reason; both %q", r1)
 	}
-	// 业务码必须不同。
-	if c1, c2 := errorInfoOf(t, missing).Metadata[defined.MDBizCode], errorInfoOf(t, signExpired).Metadata[defined.MDBizCode]; c1 == c2 {
-		t.Errorf("expected different %s; both %q", defined.MDBizCode, c1)
-	}
 }
 
 // ===== message 的来源 =====
 
-// TestGRPCErrHandler_MessageIsCodeErrMsg: message 就是 CodeErr.Msg，
-// 原始错误不会出现在任何面向客户端的字段里。
-//
-// 【为什么不需要脱敏】CodeErr.Msg 是编译期常量（"Operation failed"），
-// 底层错误只存在于 bizErr.Err，没有通道进入 status.message 或 metadata。
-func TestGRPCErrHandler_MessageIsCodeErrMsg(t *testing.T) {
+// TestGRPCErrHandler_MessageShieldsInnerErr: 底层错误不会出现在面向客户端的 message 里
+func TestGRPCErrHandler_MessageShieldsInnerErr(t *testing.T) {
 	inner := errors.New("db connection refused at 10.0.0.5:5432 password=hunter2")
 	st := GRPCErrHandler(context.Background(), e.NewBusinessErr(e.FailedErr, inner))
 
 	if st.Code() != codes.Internal {
 		t.Errorf("Code = %v; want %v", st.Code(), codes.Internal)
 	}
-	if msg := st.Message(); msg != e.FailedErr.Msg {
-		t.Errorf("Message = %q; want %q", msg, e.FailedErr.Msg)
+	if msg := st.Message(); msg != e.FailedErr.Error() {
+		t.Errorf("Message = %q; want %q", msg, e.FailedErr.Error())
 	}
 }
 
@@ -172,19 +175,19 @@ func TestCodeOf_IgnoresUnderlyingStatus(t *testing.T) {
 			name:     "裸 status",
 			err:      status.Error(codes.NotFound, "order 123 not found"),
 			wantCode: codes.Internal,
-			wantMsg:  e.FailedErr.Msg,
+			wantMsg:  e.FailedErr.Error(),
 		},
 		{
 			name:     "fmt.Errorf 包装 status",
 			err:      fmt.Errorf("查订单失败: %w", status.Error(codes.NotFound, "order 123 not found")),
 			wantCode: codes.Internal,
-			wantMsg:  e.FailedErr.Msg,
+			wantMsg:  e.FailedErr.Error(),
 		},
 		{
 			name:     "显式声明 DataNotExist，底层是 Unavailable",
 			err:      e.NewBusinessErr(e.DataNotExist, status.Error(codes.Unavailable, "db down")),
 			wantCode: codes.NotFound,
-			wantMsg:  e.DataNotExist.Msg,
+			wantMsg:  e.DataNotExist.Error(),
 		},
 	}
 	for _, c := range cases {
